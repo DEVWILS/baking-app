@@ -1,0 +1,193 @@
+# Crumb & Hearth
+
+A pickup-only bakery shop. Customers order from a daily menu, pay in Paystack **test mode**, and follow the order until pickup. Staff run the order board, the menu and each day's stock.
+
+> **Demo only.** Crumb & Hearth is a fictional bakery. Payments run in test mode, no real money moves, and every page says so.
+
+It is deliberately small: one Go API, one Postgres database, one React app. There are no queues, caches or microservices, so every choice can be defended in a code review. The design is in [docs/adr](docs/adr).
+
+## Architecture
+
+```mermaid
+flowchart LR
+  B[Browser] -->|"/ and /api/*"| V[Vercel<br/>React app]
+  V -->|"rewrite /api/*"| A[Railway<br/>Go API]
+  A --> P[(Postgres)]
+  B -->|card details| PS[Paystack checkout]
+  A -->|initialize, verify| PSA[Paystack API]
+  PSA -->|signed webhook| A
+```
+
+- The browser sees **one origin**. Vercel rewrites `/api/*` to the API, so the session cookie is first-party and there is no CORS.
+- **Card details never touch the API.** They go straight to Paystack's checkout.
+- **Paystack calls the API directly** for webhooks (not through Vercel), and only a signed webhook can move an order to paid.
+
+## How a payment is confirmed
+
+```mermaid
+sequenceDiagram
+  participant B as Browser
+  participant A as API
+  participant DB as Postgres
+  participant P as Paystack
+  B->>A: POST /checkout {productIds, quantities, pickupDate}
+  A->>DB: one transaction: price from DB, reserve stock (guarded UPDATE), create pending order
+  A->>P: initialize transaction (amount in kobo)
+  A-->>B: order + access code
+  B->>P: pay in Paystack popup
+  P-->>B: onSuccess (a hint only)
+  B->>A: poll GET /orders/:id
+  P->>A: webhook charge.success (Paystack-Signature)
+  A->>A: check HMAC-SHA512 and 300s timestamp window
+  A->>DB: record event once (unique provider+reference+type)
+  A->>P: GET /transaction/verify/:reference
+  A->>DB: lock order, check amount and currency, mark paid
+  A-->>B: next poll shows "paid"
+```
+
+An order unpaid after 30 minutes expires and a sweeper releases its stock. A payment that lands after that is recorded as `refund_required`, logged, and shown on the staff board. It never revives the order.
+
+```mermaid
+stateDiagram-v2
+  [*] --> pending_payment
+  pending_payment --> paid: verified webhook
+  pending_payment --> expired: 30 minutes unpaid
+  paid --> preparing: staff
+  preparing --> ready: staff
+  ready --> picked_up: staff
+```
+
+## Run it locally
+
+With Docker:
+
+```sh
+docker compose up --build
+```
+
+Open <http://localhost:5173>. With no Paystack keys set, the API uses a built-in **fake payment provider**: checkout opens a "test payment" dialog that pays through the same server-side confirmation path a webhook uses. Postgres is on host port 5433.
+
+Without Docker you need Go 1.27+, Node 22+ and a Postgres database:
+
+```sh
+# API
+cd backend
+DATABASE_URL=postgres://user:pass@localhost:5432/crumb?sslmode=disable DEMO_MODE=true go run ./cmd/api
+
+# Web app (proxies /api to localhost:8080)
+cd frontend
+npm install
+npm run dev
+```
+
+Demo accounts (seeded when `DEMO_MODE=true`, and listed on the login page):
+
+| Role | Email | Password |
+| --- | --- | --- |
+| Customer | `customer@demo.crumbandhearth.test` | `demo-customer-pass` |
+| Admin | `admin@demo.crumbandhearth.test` | `demo-admin-pass` |
+
+To try real Paystack test mode, copy `.env.example` to `.env` and fill in your **test** keys. To receive webhooks locally, expose port 8080 with a tunnel and point the Paystack dashboard's webhook URL at `https://<tunnel>/api/v1/webhooks/paystack`.
+
+## Tests
+
+```sh
+# API: unit tests run anywhere; database tests need a Postgres they may
+# create and drop databases in, and are skipped without it.
+cd backend
+TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5432/postgres?sslmode=disable go test -race ./...
+
+# Web app
+cd frontend
+npm run lint && npm run typecheck && npm test
+
+# End to end (starts the API and Vite itself; needs a disposable database)
+E2E_DATABASE_URL=postgres://postgres:postgres@localhost:5432/crumb_e2e?sslmode=disable npx playwright test
+```
+
+Instead of exporting those variables, you can put them in a `.env.test` file in the repository root (git ignores it). Set `PGPASSWORD` there and leave the password out of the URLs, so it needs no escaping. The Go database tests and the Playwright config both read the file, and variables already set in your shell take precedence:
+
+```sh
+PGPASSWORD=your-postgres-password
+TEST_DATABASE_URL=postgres://postgres@localhost:5432/postgres?sslmode=disable
+E2E_DATABASE_URL=postgres://postgres@localhost:5432/crumb_e2e?sslmode=disable
+```
+
+The tests aimed at what can fail quietly:
+
+| What | Where |
+| --- | --- |
+| 50 concurrent checkouts against 10 units sell exactly 10 | `TestConcurrentCheckoutsNeverOversell` |
+| A replayed webhook changes the order once; a forged or stale signature gets 401 | `TestWebhookIsIdempotentAndSigned` |
+| User B gets a 404 for user A's order | `TestCustomersSeeOnlyTheirOwnOrders` |
+| Expiry releases stock; a late payment never revives the order | `TestExpiryAndLatePayment` |
+| Staff can only move an order one step forward | `TestAdminStatusTransitions` |
+| Menu to paid order in a real browser | `frontend/e2e/smoke.spec.ts` |
+
+CI (GitHub Actions) runs golangci-lint, `sqlc diff`, `go test -race` against a Postgres service, ESLint, `tsc`, Vitest, a production build and the Playwright test on every push.
+
+## API
+
+JSON over HTTPS under `/api/v1`. Every error has the same shape, `{"code": "sold_out", "message": "…"}`, with the right HTTP status. Customer queries filter by `user_id` in SQL.
+
+| Area | Endpoints | Who |
+| --- | --- | --- |
+| Health | `GET /healthz`, `GET /readyz` | Anyone |
+| Menu | `GET /products?date=`, `GET /products/{slug}` | Anyone |
+| Auth | `POST /auth/register`, `POST /auth/login`, `POST /auth/logout`, `GET /auth/me` | Anyone, then the session |
+| Checkout | `POST /checkout` | Customer |
+| Orders | `GET /orders`, `GET /orders/{id}` | Customer, own orders only |
+| Webhook | `POST /webhooks/paystack` | Paystack, signature required |
+| Admin | `GET /admin/orders`, `PATCH /admin/orders/{id}/status`, `GET`, `POST /admin/products`, `PATCH /admin/products/{id}`, `PUT /admin/inventory` | Admin |
+| Dev only | `POST /dev/fake-payments/{id}/pay` | Customer, fake provider only; refused in production |
+
+## Configuration
+
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `DATABASE_URL` | required | Postgres connection URL |
+| `APP_ENV` | `development` | `development`, `test` or `production` |
+| `PORT` | `8080` | Railway sets this |
+| `ALLOWED_ORIGINS` | `http://localhost:5173` | Comma-separated; one `*` allowed, e.g. `https://crumb-and-hearth-*.vercel.app` for previews |
+| `APP_BASE_URL` | `http://localhost:5173` | Public web URL, used for Paystack's callback link |
+| `COOKIE_SECURE` | `true` in production | Cannot be off in production |
+| `TRUST_PROXY` | `false` | Set `true` behind Railway/Vercel so rate limits see the client IP |
+| `PAYMENT_PROVIDER` | `paystack`, or `fake` in development without keys | `fake` is refused in production |
+| `PAYSTACK_SECRET_KEY` | | Must be `sk_test_…`; live keys are refused |
+| `PAYSTACK_WEBHOOK_SECRET` | | The webhook signing secret, `whsec_…` |
+| `PAYSTACK_WEBHOOK_IP_ALLOWLIST` | `false` | Also require Paystack's published IPs (`PAYSTACK_WEBHOOK_IPS` to override) |
+| `BAKERY_TIMEZONE` | `Africa/Lagos` | Decides what "today" is |
+| `CURRENCY` | `NGN` | Amounts are in its smallest unit |
+| `PICKUP_WINDOW_DAYS` | `7` | Days open for orders, starting today |
+| `ORDER_PAYMENT_WINDOW` | `30m` | How long stock is held for an unpaid order |
+| `SWEEP_INTERVAL` | `1m` | How often unpaid orders are expired |
+| `DEMO_MODE` | `false` | Seed the menu and demo accounts on start |
+| `DEMO_*_EMAIL`, `DEMO_*_PASSWORD` | see above | Demo account credentials |
+
+## Deploy
+
+1. **Railway**: create a Postgres database and a service from this repo with root directory `backend`. It builds from the Dockerfile, runs migrations on start under an advisory lock, and health-checks `/readyz`. Set `APP_ENV=production`, `DATABASE_URL`, `ALLOWED_ORIGINS`, `APP_BASE_URL`, `TRUST_PROXY=true`, `DEMO_MODE=true` and the two Paystack **test** secrets.
+2. **Vercel**: import the repo with root directory `frontend`. Edit the `/api` rewrite in `frontend/vercel.json` to point at your Railway domain.
+3. **Paystack** (test mode): set the webhook URL to `https://<railway-domain>/api/v1/webhooks/paystack`, straight to Railway rather than through Vercel.
+
+## Repository layout
+
+```
+backend/
+  cmd/api/            entry point: config, migrations, server, sweeper, graceful shutdown
+  internal/db/        migrations, sqlc queries and generated code
+  internal/auth/      argon2id passwords, sessions, middleware
+  internal/menu/      daily menu, admin products and stock
+  internal/checkout/  pricing, stock reservation, payment start
+  internal/orders/    lifecycle rules, customer and admin order endpoints
+  internal/payments/  provider interface, idempotent event processing,
+                      paystack/ adapter and webhook, fake/ provider
+  internal/jobs/      sweeper: expire orders, prune sessions, open bake days
+  internal/httpx/     error shape, middleware, rate limits
+frontend/
+  src/api/            fetch client and TanStack Query hooks
+  src/cart/           basket state
+  src/pages/          menu, auth, orders, admin
+  e2e/                Playwright smoke test
+docs/adr/             decision records
+```

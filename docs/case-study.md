@@ -1,0 +1,30 @@
+# Case study: from a bakery mock-up to a shop that can't oversell
+
+Crumb & Hearth started as a one-page React mock-up over an in-memory Go API. It looked finished, but it could not take an order safely. This is what changed, and why.
+
+## What the prototype got wrong
+
+- **The browser set the price.** Totals were computed in JavaScript from floating-point dollars, and the server accepted any product id and any quantity.
+- **"Order confirmed" was shown even when the request failed.** The response status was never checked and the error was swallowed.
+- **Nothing persisted.** Orders were a counter in memory, so a restart lost them and stock did not exist.
+- **It only worked on one laptop.** The API address was hard-coded to `localhost:8080`, CORS allowed every origin, and the server had no timeouts.
+
+## The three problems worth solving well
+
+**1. Never sell the last loaf twice.** Stock is a row per product per day. Checkout reserves it with one guarded statement, `UPDATE … WHERE reserved + qty <= capacity`, inside the transaction that creates the order. Postgres serializes the competing updates on the row lock and re-checks the condition, so the database itself refuses the oversell. A test fires 50 checkouts at 10 units and expects exactly 10 orders.
+
+**2. Only real money marks an order paid.** The payment popup's "success" is treated as a hint. An order turns paid only when Paystack's webhook arrives with a valid HMAC-SHA512 signature over a fresh timestamp, and Paystack's verify endpoint confirms the same amount and currency. Each event is stored once under a unique key, so retries and replays change nothing. A payment that arrives after the 30-minute hold has expired is flagged for a refund instead of reviving an order whose stock was already resold.
+
+**3. Customers see only their own orders.** Ownership is part of every customer query (`WHERE id = $1 AND user_id = $2`), so another customer's order simply does not exist for you, which a test checks with a 404.
+
+## Choices kept deliberately boring
+
+Go's standard library router, plain SQL through sqlc, server-side sessions in an HttpOnly cookie, one Postgres database and one origin for the browser. Each is the simplest thing that holds the rule it is responsible for. The decision records in [`adr/`](adr) explain what was rejected.
+
+## Results
+
+- Money is an integer in kobo end to end.
+- The hard rules are covered by tests that run in CI against a real Postgres, plus a browser test from menu to paid order.
+- The live demo runs in Paystack test mode and says so on every page.
+
+Live demo: _add the Vercel link after the first deploy._

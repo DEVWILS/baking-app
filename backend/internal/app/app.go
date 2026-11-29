@@ -1,0 +1,158 @@
+// Package app wires the modules into one HTTP handler.
+package app
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"github.com/devwils/baking-app/backend/internal/auth"
+	"github.com/devwils/baking-app/backend/internal/bakery"
+	"github.com/devwils/baking-app/backend/internal/checkout"
+	"github.com/devwils/baking-app/backend/internal/config"
+	"github.com/devwils/baking-app/backend/internal/db"
+	"github.com/devwils/baking-app/backend/internal/httpx"
+	"github.com/devwils/baking-app/backend/internal/jobs"
+	"github.com/devwils/baking-app/backend/internal/menu"
+	"github.com/devwils/baking-app/backend/internal/orders"
+	"github.com/devwils/baking-app/backend/internal/payments"
+	"github.com/devwils/baking-app/backend/internal/payments/fake"
+	"github.com/devwils/baking-app/backend/internal/payments/paystack"
+)
+
+// RateLimits sets the per-IP limits. Each allows Burst requests at once,
+// then one per Every.
+type RateLimits struct {
+	AuthEvery     time.Duration
+	AuthBurst     int
+	CheckoutEvery time.Duration
+	CheckoutBurst int
+}
+
+var DefaultRateLimits = RateLimits{
+	AuthEvery: 6 * time.Second, AuthBurst: 10,
+	CheckoutEvery: 6 * time.Second, CheckoutBurst: 10,
+}
+
+type Deps struct {
+	Config     config.Config
+	Store      *db.Store
+	Provider   payments.Provider
+	Logger     *slog.Logger
+	RateLimits *RateLimits
+	// Now replaces the clock, for tests.
+	Now func() time.Time
+}
+
+// App exposes the handler and the services behind it, which tests and the
+// main function both use.
+type App struct {
+	Handler  http.Handler
+	Auth     *auth.Service
+	Menu     *menu.Service
+	Orders   *orders.Service
+	Checkout *checkout.Service
+	Payments *payments.Service
+	Sweeper  *jobs.Sweeper
+	Calendar bakery.Calendar
+}
+
+func New(d Deps) *App {
+	cfg := d.Config
+	now := d.Now
+	if now == nil {
+		now = time.Now
+	}
+	limits := DefaultRateLimits
+	if d.RateLimits != nil {
+		limits = *d.RateLimits
+	}
+	cal := bakery.Calendar{Location: cfg.BakeryLocation, WindowDays: cfg.PickupWindowDays, Now: now}
+
+	authSvc := auth.NewService(d.Store)
+	authHandlers := auth.NewHandlers(authSvc, cfg.CookieSecure)
+	menuSvc := menu.NewService(d.Store, cal, cfg.Currency)
+	orderSvc := orders.NewService(d.Store)
+	paymentSvc := payments.NewService(d.Store)
+	checkoutSvc := checkout.NewService(d.Store, orderSvc, d.Provider, cal, checkout.Config{
+		Currency: cfg.Currency, PaymentWindow: cfg.PaymentWindow, AppBaseURL: cfg.AppBaseURL, Now: now,
+	})
+	sweeper := jobs.NewSweeper(d.Store, orderSvc, menuSvc, cfg.SweepInterval, d.Logger, now)
+
+	authLimit := httpx.Limit(httpx.NewRateLimiter(limits.AuthEvery, limits.AuthBurst), cfg.TrustProxy)
+	checkoutLimit := httpx.Limit(httpx.NewRateLimiter(limits.CheckoutEvery, limits.CheckoutBurst), cfg.TrustProxy)
+	user := authSvc.RequireUser
+	admin := authSvc.RequireAdmin
+	fn := func(f http.HandlerFunc) http.Handler { return f }
+
+	mux := http.NewServeMux()
+
+	// Health
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		if err := d.Store.Pool.Ping(ctx); err != nil {
+			httpx.Logger(r.Context()).Warn("readiness check failed", "error", err.Error())
+			httpx.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "unavailable"})
+			return
+		}
+		httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "ready"})
+	})
+
+	// Menu
+	mux.HandleFunc("GET /api/v1/products", menuSvc.ListProducts)
+	mux.HandleFunc("GET /api/v1/products/{slug}", menuSvc.GetProduct)
+
+	// Auth
+	mux.Handle("POST /api/v1/auth/register", authLimit(fn(authHandlers.Register)))
+	mux.Handle("POST /api/v1/auth/login", authLimit(fn(authHandlers.Login)))
+	mux.HandleFunc("POST /api/v1/auth/logout", authHandlers.Logout)
+	mux.Handle("GET /api/v1/auth/me", user(fn(authHandlers.Me)))
+
+	// Checkout and orders
+	mux.Handle("POST /api/v1/checkout", checkoutLimit(user(fn(checkoutSvc.Handle))))
+	mux.Handle("GET /api/v1/orders", user(fn(orderSvc.List)))
+	mux.Handle("GET /api/v1/orders/{id}", user(fn(orderSvc.Get)))
+
+	// Admin
+	mux.Handle("GET /api/v1/admin/orders", admin(fn(orderSvc.AdminList)))
+	mux.Handle("PATCH /api/v1/admin/orders/{id}/status", admin(fn(orderSvc.AdminSetStatus)))
+	mux.Handle("GET /api/v1/admin/products", admin(fn(menuSvc.AdminListProducts)))
+	mux.Handle("POST /api/v1/admin/products", admin(fn(menuSvc.AdminCreateProduct)))
+	mux.Handle("PATCH /api/v1/admin/products/{id}", admin(fn(menuSvc.AdminUpdateProduct)))
+	mux.Handle("PUT /api/v1/admin/inventory", admin(fn(menuSvc.AdminPutInventory)))
+
+	// Payments
+	switch p := d.Provider.(type) {
+	case *fake.Provider:
+		mux.Handle("POST /api/v1/dev/fake-payments/{id}/pay", user(fake.PayHandler(p, paymentSvc, d.Store)))
+	default:
+		if d.Provider.Name() == paystack.Name {
+			var ips []string
+			if cfg.PaystackIPAllowlist {
+				ips = cfg.PaystackIPs
+			}
+			mux.Handle("POST /api/v1/webhooks/paystack", paystack.WebhookHandler(paymentSvc, d.Provider, paystack.WebhookOptions{
+				Secret: cfg.PaystackWebhookSecret, AllowedIPs: ips, TrustProxy: cfg.TrustProxy, Now: now,
+			}))
+		}
+	}
+
+	handler := httpx.Chain(httpx.JSONMux(mux),
+		httpx.RequestID(d.Logger),
+		httpx.AccessLog,
+		httpx.Recover,
+		httpx.SecurityHeaders,
+		httpx.LimitBody,
+		httpx.CheckOrigin(cfg.AllowedOrigins, "/api/v1/webhooks/"),
+	)
+
+	return &App{
+		Handler: handler, Auth: authSvc, Menu: menuSvc, Orders: orderSvc,
+		Checkout: checkoutSvc, Payments: paymentSvc, Sweeper: sweeper, Calendar: cal,
+	}
+}

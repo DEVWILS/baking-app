@@ -15,3 +15,10 @@ frontend/dist/
 .vscode/
 .DS_Store
 Thumbs.db
+
+# Local tool binaries (sqlc)
+.tools/
+
+# Playwright
+frontend/playwright-report/
+frontend/test-results/

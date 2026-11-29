@@ -1,0 +1,4 @@
+*.exe
+baking-app
+.env
+.env.*

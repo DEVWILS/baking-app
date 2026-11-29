@@ -1,0 +1,91 @@
+package paystack
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"slices"
+	"time"
+
+	"github.com/devwils/baking-app/backend/internal/httpx"
+	"github.com/devwils/baking-app/backend/internal/payments"
+)
+
+// WebhookOptions configures the webhook endpoint.
+type WebhookOptions struct {
+	Secret string
+	// AllowedIPs, when set, is an extra check on top of the signature.
+	AllowedIPs []string
+	TrustProxy bool
+	Now        func() time.Time
+}
+
+type webhookPayload struct {
+	Event string `json:"event"`
+	Data  struct {
+		ID        json.Number `json:"id"`
+		Reference string      `json:"reference"`
+	} `json:"data"`
+}
+
+// WebhookHandler serves POST /api/v1/webhooks/paystack. The signature and
+// timestamp are checked before anything else reads the body.
+func WebhookHandler(svc *payments.Service, provider payments.Provider, opts WebhookOptions) http.Handler {
+	now := opts.Now
+	if now == nil {
+		now = time.Now
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		log := httpx.Logger(r.Context())
+		if len(opts.AllowedIPs) > 0 {
+			ip := httpx.ClientIP(r, opts.TrustProxy)
+			if !slices.Contains(opts.AllowedIPs, ip) {
+				log.Warn("webhook from an address outside the allowlist", "ip", ip)
+				httpx.WriteError(w, r, httpx.ErrForbidden)
+				return
+			}
+		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			var maxErr *http.MaxBytesError
+			if errors.As(err, &maxErr) {
+				httpx.WriteError(w, r, httpx.E(http.StatusRequestEntityTooLarge, "payload_too_large", "The request body is too large."))
+				return
+			}
+			httpx.WriteError(w, r, httpx.Invalid("The request body could not be read."))
+			return
+		}
+		if err := VerifySignature(r.Header.Get(SignatureHeader), body, opts.Secret, now()); err != nil {
+			log.Warn("webhook rejected", "reason", err.Error())
+			httpx.WriteError(w, r, httpx.E(http.StatusUnauthorized, "invalid_signature", "The webhook signature is not valid."))
+			return
+		}
+
+		var p webhookPayload
+		if err := json.Unmarshal(body, &p); err != nil || p.Event == "" {
+			httpx.WriteError(w, r, httpx.Invalid("The webhook body is not a Paystack event."))
+			return
+		}
+		if p.Data.Reference == "" {
+			// Signed but not about a transaction (a transfer, say). Answer
+			// 200 so Paystack does not keep retrying an event we ignore.
+			log.Info("webhook without a transaction reference ignored", "event_type", p.Event)
+			httpx.WriteJSON(w, http.StatusOK, map[string]any{"received": true})
+			return
+		}
+		outcome, err := svc.Process(r.Context(), log, provider, payments.Event{
+			Type:            p.Event,
+			Reference:       p.Data.Reference,
+			ProviderEventID: p.Data.ID.String(),
+			Payload:         body,
+		})
+		if err != nil {
+			// Not settled yet: a 500 makes Paystack retry the delivery.
+			log.Error("webhook processing failed", "reference", p.Data.Reference, "event_type", p.Event, "error", err.Error())
+			httpx.WriteError(w, r, err)
+			return
+		}
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"received": true, "outcome": outcome})
+	})
+}
