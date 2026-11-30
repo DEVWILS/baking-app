@@ -80,8 +80,8 @@ func New(d Deps) *App {
 	})
 	sweeper := jobs.NewSweeper(d.Store, orderSvc, menuSvc, cfg.SweepInterval, d.Logger, now)
 
-	authLimit := httpx.Limit(httpx.NewRateLimiter(limits.AuthEvery, limits.AuthBurst), cfg.TrustProxy)
-	checkoutLimit := httpx.Limit(httpx.NewRateLimiter(limits.CheckoutEvery, limits.CheckoutBurst), cfg.TrustProxy)
+	authLimit := httpx.Limit(httpx.NewRateLimiter(limits.AuthEvery, limits.AuthBurst), cfg.ProxyHops)
+	checkoutLimit := httpx.Limit(httpx.NewRateLimiter(limits.CheckoutEvery, limits.CheckoutBurst), cfg.ProxyHops)
 	user := authSvc.RequireUser
 	admin := authSvc.RequireAdmin
 	fn := func(f http.HandlerFunc) http.Handler { return f }
@@ -136,15 +136,17 @@ func New(d Deps) *App {
 			if cfg.PaystackIPAllowlist {
 				ips = cfg.PaystackIPs
 			}
+			// Paystack calls the API's own host, not the Vercel rewrite that
+			// browsers go through, so at most the host's proxy is in front.
 			mux.Handle("POST /api/v1/webhooks/paystack", paystack.WebhookHandler(paymentSvc, d.Provider, paystack.WebhookOptions{
-				Secret: cfg.PaystackWebhookSecret, AllowedIPs: ips, TrustProxy: cfg.TrustProxy, Now: now,
+				Secret: cfg.PaystackWebhookSecret, AllowedIPs: ips, ProxyHops: min(cfg.ProxyHops, 1), Now: now,
 			}))
 		}
 	}
 
 	handler := httpx.Chain(httpx.JSONMux(mux),
 		httpx.RequestID(d.Logger),
-		httpx.AccessLog,
+		httpx.AccessLog(cfg.ProxyHops),
 		httpx.Recover,
 		httpx.SecurityHeaders,
 		httpx.LimitBody,

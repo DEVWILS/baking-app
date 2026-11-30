@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"log/slog"
 	"net"
 	"net/http"
@@ -101,7 +102,16 @@ func (s *statusRecorder) Write(b []byte) (int, error) {
 func (s *statusRecorder) Unwrap() http.ResponseWriter { return s.ResponseWriter }
 
 // AccessLog writes one structured line per request.
-func AccessLog(next http.Handler) http.Handler {
+//
+// It records the address rate limits key on, so after a deploy one log line
+// shows whether TRUST_PROXY matches the proxies really in front of the API.
+func AccessLog(proxyHops int) Middleware {
+	return func(next http.Handler) http.Handler {
+		return accessLog(next, proxyHops)
+	}
+}
+
+func accessLog(next http.Handler, proxyHops int) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		rec := &statusRecorder{ResponseWriter: w}
@@ -117,6 +127,7 @@ func AccessLog(next http.Handler) http.Handler {
 			"method", r.Method,
 			"path", r.URL.Path,
 			"status", rec.status,
+			"ip", ClientIP(r, proxyHops),
 			"bytes", rec.bytes,
 			"duration_ms", time.Since(start).Milliseconds(),
 		)
@@ -128,7 +139,7 @@ func Recover(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
 			if v := recover(); v != nil {
-				if v == http.ErrAbortHandler {
+				if err, ok := v.(error); ok && errors.Is(err, http.ErrAbortHandler) {
 					panic(v)
 				}
 				Logger(r.Context()).Error("panic", "value", v, "stack", string(debug.Stack()))
@@ -226,14 +237,26 @@ func hasPrefix(path string, prefixes []string) bool {
 	return false
 }
 
-// ClientIP returns the caller's address. Behind a trusted proxy chain the
-// first X-Forwarded-For entry is the client the edge proxy saw; without
-// one, forwarded headers are ignored because any caller can set them.
-func ClientIP(r *http.Request, trustProxy bool) string {
-	if trustProxy {
-		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-			first, _, _ := strings.Cut(xff, ",")
-			if ip := net.ParseIP(strings.TrimSpace(first)); ip != nil {
+// ClientIP returns the caller's address, given how many proxies in front of
+// the API are trusted to append to X-Forwarded-For. With none, forwarded
+// headers are ignored because any caller can set them.
+func ClientIP(r *http.Request, proxyHops int) string {
+	if proxyHops > 0 {
+		// Each trusted proxy appends the address it saw, and the client
+		// controls everything to the left of those entries, so count from
+		// the right. With fewer entries than proxies the request skipped
+		// one (say, straight to Render instead of through Vercel), and the
+		// leftmost entry is the furthest address a trusted proxy saw.
+		var chain []string
+		for _, h := range r.Header.Values("X-Forwarded-For") {
+			for _, part := range strings.Split(h, ",") {
+				if part = strings.TrimSpace(part); part != "" {
+					chain = append(chain, part)
+				}
+			}
+		}
+		if len(chain) > 0 {
+			if ip := net.ParseIP(chain[max(len(chain)-proxyHops, 0)]); ip != nil {
 				return ip.String()
 			}
 		}

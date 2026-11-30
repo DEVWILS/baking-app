@@ -89,12 +89,31 @@ func TestRateLimiter(t *testing.T) {
 func TestClientIP(t *testing.T) {
 	r := httptest.NewRequest(http.MethodGet, "/", nil)
 	r.RemoteAddr = "10.0.0.1:5555"
-	r.Header.Set("X-Forwarded-For", "203.0.113.9, 10.0.0.2")
-	if got := ClientIP(r, false); got != "10.0.0.1" {
-		t.Errorf("untrusted: %s", got)
+	// The client wrote the first entry itself; two proxies appended theirs.
+	r.Header.Set("X-Forwarded-For", "198.51.100.66, 203.0.113.9")
+	r.Header.Add("X-Forwarded-For", "10.0.0.2")
+	cases := map[int]string{
+		0: "10.0.0.1",      // no trusted proxy: the TCP peer
+		1: "10.0.0.2",      // one proxy: the address it saw
+		2: "203.0.113.9",   // two proxies: the address the outer one saw
+		9: "198.51.100.66", // fewer entries than proxies: the leftmost
 	}
-	if got := ClientIP(r, true); got != "203.0.113.9" {
-		t.Errorf("trusted: %s", got)
+	for hops, want := range cases {
+		if got := ClientIP(r, hops); got != want {
+			t.Errorf("ClientIP(hops=%d) = %s, want %s", hops, got, want)
+		}
+	}
+
+	// Whatever the client puts in front can never be picked over what the
+	// trusted proxies appended.
+	r.Header.Set("X-Forwarded-For", "192.0.2.1, 192.0.2.2, 203.0.113.9")
+	if got := ClientIP(r, 1); got != "203.0.113.9" {
+		t.Errorf("forged prefix: got %s", got)
+	}
+	// An entry that is not an address falls back to the TCP peer.
+	r.Header.Set("X-Forwarded-For", "not-an-ip")
+	if got := ClientIP(r, 1); got != "10.0.0.1" {
+		t.Errorf("garbage entry: got %s", got)
 	}
 }
 

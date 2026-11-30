@@ -73,10 +73,10 @@ func (l *RateLimiter) prune(now time.Time) {
 }
 
 // Limit rejects requests over the limit with 429 and a Retry-After header.
-func Limit(l *RateLimiter, trustProxy bool) Middleware {
+func Limit(l *RateLimiter, proxyHops int) Middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			ok, wait := l.Allow(ClientIP(r, trustProxy))
+			ok, wait := l.Allow(ClientIP(r, proxyHops))
 			if !ok {
 				w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
 				WriteError(w, r, E(http.StatusTooManyRequests, "rate_limited", "Too many attempts. Please wait a moment and try again."))

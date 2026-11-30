@@ -11,7 +11,7 @@ It is deliberately small: one Go API, one Postgres database, one React app. Ther
 ```mermaid
 flowchart LR
   B[Browser] -->|"/ and /api/*"| V[Vercel<br/>React app]
-  V -->|"rewrite /api/*"| A[Railway<br/>Go API]
+  V -->|"rewrite /api/*"| A[Render<br/>Go API]
   A --> P[(Postgres)]
   B -->|card details| PS[Paystack checkout]
   A -->|initialize, verify| PSA[Paystack API]
@@ -147,11 +147,11 @@ JSON over HTTPS under `/api/v1`. Every error has the same shape, `{"code": "sold
 | --- | --- | --- |
 | `DATABASE_URL` | required | Postgres connection URL |
 | `APP_ENV` | `development` | `development`, `test` or `production` |
-| `PORT` | `8080` | Railway sets this |
+| `PORT` | `8080` | Render sets this |
 | `ALLOWED_ORIGINS` | `http://localhost:5173` | Comma-separated; one `*` allowed, e.g. `https://crumb-and-hearth-*.vercel.app` for previews |
 | `APP_BASE_URL` | `http://localhost:5173` | Public web URL, used for Paystack's callback link |
 | `COOKIE_SECURE` | `true` in production | Cannot be off in production |
-| `TRUST_PROXY` | `false` | Set `true` behind Railway/Vercel so rate limits see the client IP |
+| `TRUST_PROXY` | `0` | How many proxies in front of the API append to `X-Forwarded-For`, so rate limits see the client IP: `2` behind Vercel's rewrite to Render, `1` for Render alone (`true` also means 1). The address is read that many entries from the right, so a client can't forge it. Each access-log line records the address used |
 | `PAYMENT_PROVIDER` | `paystack`, or `fake` in development without keys | `fake` is refused in production |
 | `PAYSTACK_SECRET_KEY` | | Must be `sk_test_…`; live keys are refused |
 | `PAYSTACK_WEBHOOK_SECRET` | | The webhook signing secret, `whsec_…` |
@@ -166,9 +166,18 @@ JSON over HTTPS under `/api/v1`. Every error has the same shape, `{"code": "sold
 
 ## Deploy
 
-1. **Railway**: create a Postgres database and a service from this repo with root directory `backend`. It builds from the Dockerfile, runs migrations on start under an advisory lock, and health-checks `/readyz`. Set `APP_ENV=production`, `DATABASE_URL`, `ALLOWED_ORIGINS`, `APP_BASE_URL`, `TRUST_PROXY=true`, `DEMO_MODE=true` and the two Paystack **test** secrets.
-2. **Vercel**: import the repo with root directory `frontend`. Edit the `/api` rewrite in `frontend/vercel.json` to point at your Railway domain.
-3. **Paystack** (test mode): set the webhook URL to `https://<railway-domain>/api/v1/webhooks/paystack`, straight to Railway rather than through Vercel.
+1. **Render, database**: create a Postgres database and copy its *Internal Database URL*.
+2. **Render, API**: create a Web Service from this repo with root directory `backend`, then choose a runtime:
+   - **Go**: build command `go build -tags netgo -ldflags '-s -w' -o app ./cmd/api`, start command `./app`.
+   - **Docker**: it builds from `backend/Dockerfile`; leave the start command empty.
+
+   Set the health check path to `/readyz`. The API runs its migrations on start under an advisory lock, and the binary carries them, so it needs no other files. Set `APP_ENV=production`, `DATABASE_URL` (the internal URL), `ALLOWED_ORIGINS` and `APP_BASE_URL` (your Vercel address), `TRUST_PROXY=2`, `DEMO_MODE=true` and the two Paystack **test** secrets. Render sets `PORT` itself. In production the API refuses to start without the Paystack keys.
+3. **Vercel**: import the repo with root directory `frontend`. Edit the `/api` rewrite in `frontend/vercel.json` to point at your `onrender.com` address.
+4. **Paystack** (test mode): set the webhook URL to `https://<your-service>.onrender.com/api/v1/webhooks/paystack`, straight to Render rather than through Vercel.
+
+After the first deploy, open the site, then find your request in the Render logs: its `ip` field should be your own public address. If it shows an address of Vercel's instead, `TRUST_PROXY` is too low.
+
+On Render's free plan the service sleeps when idle, so the first request after a quiet spell can take up to a minute. The sweeper catches up on overdue orders as soon as the service wakes.
 
 ## Repository layout
 

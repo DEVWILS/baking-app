@@ -41,7 +41,11 @@ type Config struct {
 	// callback links.
 	AppBaseURL   string
 	CookieSecure bool
-	TrustProxy   bool
+	// ProxyHops is how many proxies in front of the API append to
+	// X-Forwarded-For (TRUST_PROXY): 2 behind Vercel's rewrite to Render,
+	// 1 on Render alone, 0 to use the TCP peer. Rate limits key on the
+	// address it selects.
+	ProxyHops int
 
 	BakeryLocation   *time.Location
 	Currency         string
@@ -135,7 +139,21 @@ func FromLookup(lookup func(string) (string, bool)) (Config, error) {
 	}
 	cfg.AllowedOrigins = splitList(get("ALLOWED_ORIGINS", "http://localhost:5173"))
 	cfg.CookieSecure = getBool("COOKIE_SECURE", prod)
-	cfg.TrustProxy = getBool("TRUST_PROXY", false)
+	if raw := get("TRUST_PROXY", "0"); raw != "" {
+		// A count of proxies, or a boolean for the common one-proxy case.
+		hops, err := strconv.Atoi(raw)
+		if err != nil {
+			var on bool
+			if on, err = strconv.ParseBool(raw); on {
+				hops = 1
+			}
+		}
+		if err != nil || hops < 0 || hops > 5 {
+			errs = append(errs, fmt.Errorf("TRUST_PROXY: %q must be the number of proxies in front of the API (0 to 5), or true for one", raw))
+			hops = 0
+		}
+		cfg.ProxyHops = hops
+	}
 	cfg.DemoMode = getBool("DEMO_MODE", false)
 	cfg.PaystackIPAllowlist = getBool("PAYSTACK_WEBHOOK_IP_ALLOWLIST", false)
 	cfg.PaymentWindow = getDuration("ORDER_PAYMENT_WINDOW", 30*time.Minute)

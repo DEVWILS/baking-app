@@ -25,7 +25,7 @@ func Migrate(ctx context.Context, url string, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	defer sqlDB.Close()
+	defer func() { _ = sqlDB.Close() }()
 
 	fsys, err := fs.Sub(migrations, "migrations")
 	if err != nil {

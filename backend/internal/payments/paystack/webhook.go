@@ -17,8 +17,10 @@ type WebhookOptions struct {
 	Secret string
 	// AllowedIPs, when set, is an extra check on top of the signature.
 	AllowedIPs []string
-	TrustProxy bool
-	Now        func() time.Time
+	// ProxyHops is how many proxies sit between Paystack and the API
+	// (see httpx.ClientIP).
+	ProxyHops int
+	Now       func() time.Time
 }
 
 type webhookPayload struct {
@@ -39,7 +41,7 @@ func WebhookHandler(svc *payments.Service, provider payments.Provider, opts Webh
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		log := httpx.Logger(r.Context())
 		if len(opts.AllowedIPs) > 0 {
-			ip := httpx.ClientIP(r, opts.TrustProxy)
+			ip := httpx.ClientIP(r, opts.ProxyHops)
 			if !slices.Contains(opts.AllowedIPs, ip) {
 				log.Warn("webhook from an address outside the allowlist", "ip", ip)
 				httpx.WriteError(w, r, httpx.ErrForbidden)

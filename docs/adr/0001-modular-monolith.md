@@ -11,4 +11,4 @@ One Go API with the standard library's `net/http` router (method and path patter
 ## Consequences
 - Every money and stock rule is a SQL statement a reviewer can read, and transactions are explicit.
 - No queues or caches: background work (expiring orders) is one goroutine. Running a second API instance is safe (migrations take an advisory lock, the sweeper uses `SKIP LOCKED`) but rate limits are per instance.
-- Rejected: chi (not needed), GORM (hides the locking this project exists to show), SQLite (one writer, needs a volume on Railway).
+- Rejected: chi (not needed), GORM (hides the locking this project exists to show), SQLite (one writer, needs a persistent disk on the host).

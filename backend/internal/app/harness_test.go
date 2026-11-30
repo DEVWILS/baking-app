@@ -123,7 +123,7 @@ func newHarness(t *testing.T, opts harnessOpts) *harness {
 	}
 	h.products = map[string]db.Product{}
 	for _, p := range seed.Products {
-		row, err := store.Queries.GetMenuProduct(ctx, db.GetMenuProductParams{BakeDate: h.today(), Slug: p.Slug})
+		row, err := store.GetMenuProduct(ctx, db.GetMenuProductParams{BakeDate: h.today(), Slug: p.Slug})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -222,7 +222,7 @@ func (c *client) do(method, path string, body any) response {
 	if err != nil {
 		c.h.t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	b, _ := io.ReadAll(resp.Body)
 	return response{status: resp.StatusCode, header: resp.Header, body: b}
 }
@@ -321,7 +321,7 @@ func (h *harness) webhook(body []byte, signature string) response {
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	b, _ := io.ReadAll(resp.Body)
 	return response{status: resp.StatusCode, header: resp.Header, body: b}
 }

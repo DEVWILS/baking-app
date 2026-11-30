@@ -77,3 +77,21 @@ func TestListParsing(t *testing.T) {
 		t.Fatalf("origins: %v", cfg.AllowedOrigins)
 	}
 }
+
+func TestTrustProxy(t *testing.T) {
+	cases := map[string]int{"": 0, "false": 0, "0": 0, "true": 1, "1": 1, "2": 2, " 2 ": 2}
+	for raw, want := range cases {
+		cfg, err := FromLookup(lookup(map[string]string{"DATABASE_URL": "postgres://x", "TRUST_PROXY": raw}))
+		if err != nil {
+			t.Fatalf("TRUST_PROXY=%q refused: %v", raw, err)
+		}
+		if cfg.ProxyHops != want {
+			t.Errorf("TRUST_PROXY=%q: ProxyHops = %d, want %d", raw, cfg.ProxyHops, want)
+		}
+	}
+	for _, raw := range []string{"-1", "6", "maybe"} {
+		if _, err := FromLookup(lookup(map[string]string{"DATABASE_URL": "postgres://x", "TRUST_PROXY": raw})); err == nil {
+			t.Errorf("TRUST_PROXY=%q accepted", raw)
+		}
+	}
+}

@@ -26,7 +26,7 @@ func NewStore(pool *pgxpool.Pool) *Store {
 // returns nil and rolls back otherwise.
 func (s *Store) InTx(ctx context.Context, fn func(q *Queries) error) error {
 	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
-		return fn(s.Queries.WithTx(tx))
+		return fn(s.WithTx(tx))
 	})
 }
 
