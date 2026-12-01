@@ -6,7 +6,7 @@
   "rewrites": [
     {
       "source": "/api/:path*",
-      "destination": "https://crumb-and-hearth-api.onrender.com/api/:path*"
+      "destination": "https://baking-app-9qfy.onrender.com/api/:path*"
     },
     {
       "source": "/(.*)",
