@@ -74,3 +74,46 @@ func TestTooManySignaturesRejected(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+func TestVerifyLegacySignature(t *testing.T) {
+	const key = "sk_test_unit_test_key"
+	body := []byte(`{"event":"charge.success","data":{"reference":"ch-1"}}`)
+	good := hex.EncodeToString(SignLegacy(body, key))
+	sha256Sized := good[:64] // what a mistaken HMAC-SHA256 would produce
+
+	cases := []struct {
+		name   string
+		header string
+		body   []byte
+		want   error
+	}{
+		{"valid", good, body, nil},
+		{"valid uppercase hex and spaces", " " + strings.ToUpper(good) + " ", body, nil},
+		{"wrong key", hex.EncodeToString(SignLegacy(body, "sk_test_someone_else")), body, ErrBadSignature},
+		{"tampered body", good, append([]byte{' '}, body...), ErrBadSignature},
+		{"missing header", "", body, ErrMissingSignature},
+		{"not hex", strings.Repeat("z", 128), body, ErrMalformedSignature},
+		{"sha256-sized digest", sha256Sized, body, ErrMalformedSignature},
+		{"new-style header value", SignatureHeaderValue(time.Now(), body, key), body, ErrMalformedSignature},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := VerifyLegacySignature(tc.header, tc.body, key); !errors.Is(err, tc.want) {
+				t.Fatalf("got %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
+// An unset secret must never verify anything: HMAC with an empty key is
+// easy for anyone to compute.
+func TestEmptySecretsNeverVerify(t *testing.T) {
+	now := time.Now()
+	body := []byte(`{"event":"charge.success"}`)
+	if err := VerifySignature(SignatureHeaderValue(now, body, ""), body, "", now); !errors.Is(err, ErrNoSecret) {
+		t.Errorf("Paystack-Signature with no signing secret: got %v, want ErrNoSecret", err)
+	}
+	if err := VerifyLegacySignature(LegacySignatureHeaderValue(body, ""), body, ""); !errors.Is(err, ErrNoSecret) {
+		t.Errorf("X-Paystack-Signature with no secret key: got %v, want ErrNoSecret", err)
+	}
+}

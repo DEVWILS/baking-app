@@ -65,6 +65,9 @@ type harness struct {
 type harnessOpts struct {
 	provider   string // paystack (default) or fake
 	rateLimits *app.RateLimits
+	// noWebhookSecret leaves PAYSTACK_WEBHOOK_SECRET unset, like an account
+	// whose dashboard offers no signing secret.
+	noWebhookSecret bool
 }
 
 func newHarness(t *testing.T, opts harnessOpts) *harness {
@@ -89,6 +92,9 @@ func newHarness(t *testing.T, opts harnessOpts) *harness {
 		PaymentProvider:       config.ProviderPaystack,
 		PaystackSecretKey:     testSecretKey,
 		PaystackWebhookSecret: testWebhookSecret,
+	}
+	if opts.noWebhookSecret {
+		cfg.PaystackWebhookSecret = ""
 	}
 
 	var provider payments.Provider
@@ -312,10 +318,20 @@ func (c *client) order(id string) orderJSON {
 // signature header.
 func (h *harness) webhook(body []byte, signature string) response {
 	h.t.Helper()
+	headers := map[string]string{}
+	if signature != "" {
+		headers[paystack.SignatureHeader] = signature
+	}
+	return h.webhookWith(body, headers)
+}
+
+// webhookWith delivers body with exactly the given signature headers.
+func (h *harness) webhookWith(body []byte, headers map[string]string) response {
+	h.t.Helper()
 	req, _ := http.NewRequest(http.MethodPost, h.srv.URL+"/api/v1/webhooks/paystack", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
-	if signature != "" {
-		req.Header.Set(paystack.SignatureHeader, signature)
+	for k, v := range headers {
+		req.Header.Set(k, v)
 	}
 	resp, err := h.srv.Client().Do(req)
 	if err != nil {
@@ -329,6 +345,12 @@ func (h *harness) webhook(body []byte, signature string) response {
 // signedWebhook signs body as Paystack would right now.
 func (h *harness) signedWebhook(body []byte) response {
 	return h.webhook(body, paystack.SignatureHeaderValue(h.clock.Now(), body, testWebhookSecret))
+}
+
+// legacySignature signs body the old way: X-Paystack-Signature, keyed with
+// the secret key.
+func legacySignature(body []byte) string {
+	return paystack.LegacySignatureHeaderValue(body, testSecretKey)
 }
 
 func chargeSuccess(reference string, amount int64) []byte {

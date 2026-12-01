@@ -139,7 +139,8 @@ func New(d Deps) *App {
 			// Paystack calls the API's own host, not the Vercel rewrite that
 			// browsers go through, so at most the host's proxy is in front.
 			mux.Handle("POST /api/v1/webhooks/paystack", paystack.WebhookHandler(paymentSvc, d.Provider, paystack.WebhookOptions{
-				Secret: cfg.PaystackWebhookSecret, AllowedIPs: ips, ProxyHops: min(cfg.ProxyHops, 1), Now: now,
+				SigningSecret: cfg.PaystackWebhookSecret, SecretKey: cfg.PaystackSecretKey,
+				AllowedIPs: ips, ProxyHops: min(cfg.ProxyHops, 1), Now: now,
 			}))
 		}
 	}

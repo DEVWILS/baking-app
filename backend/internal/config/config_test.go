@@ -41,13 +41,14 @@ func TestProductionGuards(t *testing.T) {
 	}
 
 	cases := map[string]map[string]string{
-		"live key":        {"PAYSTACK_SECRET_KEY": "sk_live_123"},
-		"no signing key":  {"PAYSTACK_WEBHOOK_SECRET": ""},
-		"fake provider":   {"PAYMENT_PROVIDER": "fake"},
-		"insecure cookie": {"COOKIE_SECURE": "false"},
-		"no database":     {"DATABASE_URL": ""},
-		"bad env":         {"APP_ENV": "staging"},
-		"bad timezone":    {"BAKERY_TIMEZONE": "Mars/Olympus"},
+		"live key":                      {"PAYSTACK_SECRET_KEY": "sk_live_123"},
+		"no secret key":                 {"PAYSTACK_SECRET_KEY": ""},
+		"signing secret without whsec_": {"PAYSTACK_WEBHOOK_SECRET": "sk_test_123"},
+		"fake provider":                 {"PAYMENT_PROVIDER": "fake"},
+		"insecure cookie":               {"COOKIE_SECURE": "false"},
+		"no database":                   {"DATABASE_URL": ""},
+		"bad env":                       {"APP_ENV": "staging"},
+		"bad timezone":                  {"BAKERY_TIMEZONE": "Mars/Olympus"},
 	}
 	for name, override := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -93,5 +94,31 @@ func TestTrustProxy(t *testing.T) {
 		if _, err := FromLookup(lookup(map[string]string{"DATABASE_URL": "postgres://x", "TRUST_PROXY": raw})); err == nil {
 			t.Errorf("TRUST_PROXY=%q accepted", raw)
 		}
+	}
+}
+
+// Paystack accounts without a webhook signing secret are verified with the
+// old X-Paystack-Signature header, so production must start with only the
+// secret key; a signing secret is used when one is set.
+func TestProductionWebhookSecretIsOptional(t *testing.T) {
+	cases := map[string]string{"without a signing secret": "", "with a signing secret": "whsec_123"}
+	for name, secret := range cases {
+		t.Run(name, func(t *testing.T) {
+			env := map[string]string{
+				"APP_ENV":             "production",
+				"DATABASE_URL":        "postgres://x",
+				"PAYSTACK_SECRET_KEY": "sk_test_123",
+			}
+			if secret != "" {
+				env["PAYSTACK_WEBHOOK_SECRET"] = secret
+			}
+			cfg, err := FromLookup(lookup(env))
+			if err != nil {
+				t.Fatalf("refused: %v", err)
+			}
+			if cfg.PaymentProvider != ProviderPaystack || cfg.PaystackSecretKey != "sk_test_123" || cfg.PaystackWebhookSecret != secret {
+				t.Fatalf("config: provider=%s webhook secret=%q", cfg.PaymentProvider, cfg.PaystackWebhookSecret)
+			}
+		})
 	}
 }

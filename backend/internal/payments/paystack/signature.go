@@ -19,6 +19,13 @@ import (
 // secret is being rotated, Paystack sends one v1 entry per live secret.
 const SignatureHeader = "Paystack-Signature"
 
+// LegacySignatureHeader carries Paystack's original webhook signature: the
+// hex HMAC-SHA512 of the raw body alone, keyed with the account's secret
+// key (sk_test_…). It has no timestamp. Paystack has deprecated it, but
+// accounts whose dashboard offers no signing secret still receive only
+// this header.
+const LegacySignatureHeader = "X-Paystack-Signature"
+
 // Tolerance is how far the signed timestamp may be from our clock, in
 // either direction.
 const Tolerance = 300 * time.Second
@@ -26,14 +33,21 @@ const Tolerance = 300 * time.Second
 const maxSignatures = 8
 
 var (
-	ErrMissingSignature   = errors.New("missing Paystack-Signature header")
-	ErrMalformedSignature = errors.New("malformed Paystack-Signature header")
+	ErrMissingSignature   = errors.New("missing webhook signature header")
+	ErrMalformedSignature = errors.New("malformed webhook signature header")
 	ErrStaleSignature     = errors.New("webhook timestamp outside the tolerance window")
 	ErrBadSignature       = errors.New("webhook signature does not match")
+	// ErrNoSecret means the key for this signature scheme is not
+	// configured. An HMAC keyed with an empty string is something anyone
+	// can compute, so nothing ever verifies against it.
+	ErrNoSecret = errors.New("no key is configured for this webhook signature scheme")
 )
 
 // VerifySignature checks a Paystack-Signature header against the raw body.
 func VerifySignature(header string, body []byte, secret string, now time.Time) error {
+	if secret == "" {
+		return ErrNoSecret
+	}
 	if strings.TrimSpace(header) == "" {
 		return ErrMissingSignature
 	}
@@ -96,4 +110,37 @@ func Sign(timestamp string, body []byte, secret string) []byte {
 func SignatureHeaderValue(at time.Time, body []byte, secret string) string {
 	ts := strconv.FormatInt(at.Unix(), 10)
 	return "t=" + ts + ",v1=whk_test:" + hex.EncodeToString(Sign(ts, body, secret))
+}
+
+// VerifyLegacySignature checks an X-Paystack-Signature header against the
+// raw body, comparing in constant time.
+func VerifyLegacySignature(header string, body []byte, secretKey string) error {
+	if secretKey == "" {
+		return ErrNoSecret
+	}
+	value := strings.TrimSpace(header)
+	if value == "" {
+		return ErrMissingSignature
+	}
+	sig, err := hex.DecodeString(strings.ToLower(value))
+	if err != nil || len(sig) != sha512.Size {
+		return ErrMalformedSignature
+	}
+	if !hmac.Equal(sig, SignLegacy(body, secretKey)) {
+		return ErrBadSignature
+	}
+	return nil
+}
+
+// SignLegacy computes the raw X-Paystack-Signature bytes for a body.
+func SignLegacy(body []byte, secretKey string) []byte {
+	mac := hmac.New(sha512.New, []byte(secretKey))
+	mac.Write(body)
+	return mac.Sum(nil)
+}
+
+// LegacySignatureHeaderValue builds an X-Paystack-Signature value the way
+// Paystack does. Tests use it to sign their own deliveries.
+func LegacySignatureHeaderValue(body []byte, secretKey string) string {
+	return hex.EncodeToString(SignLegacy(body, secretKey))
 }

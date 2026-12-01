@@ -53,8 +53,11 @@ type Config struct {
 	PaymentWindow    time.Duration
 	SweepInterval    time.Duration
 
-	PaymentProvider       string
-	PaystackSecretKey     string
+	PaymentProvider   string
+	PaystackSecretKey string
+	// PaystackWebhookSecret is optional: the whsec_ signing secret for the
+	// Paystack-Signature header. Without it, webhooks are verified with
+	// the X-Paystack-Signature header and PaystackSecretKey.
 	PaystackWebhookSecret string
 	PaystackBaseURL       string
 	PaystackIPAllowlist   bool
@@ -196,8 +199,8 @@ func FromLookup(lookup func(string) (string, bool)) (Config, error) {
 			// outright rather than trusted to be configured carefully.
 			errs = append(errs, errors.New("PAYSTACK_SECRET_KEY must be a Paystack test key (sk_test_...)"))
 		}
-		if !strings.HasPrefix(cfg.PaystackWebhookSecret, "whsec_") {
-			errs = append(errs, errors.New("PAYSTACK_WEBHOOK_SECRET must be the webhook signing secret (whsec_...)"))
+		if cfg.PaystackWebhookSecret != "" && !strings.HasPrefix(cfg.PaystackWebhookSecret, "whsec_") {
+			errs = append(errs, errors.New("PAYSTACK_WEBHOOK_SECRET, when set, must be the webhook signing secret (whsec_...); leave it unset if your Paystack dashboard has none"))
 		}
 	default:
 		errs = append(errs, fmt.Errorf("PAYMENT_PROVIDER: %q must be paystack or fake", cfg.PaymentProvider))

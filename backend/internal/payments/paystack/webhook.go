@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/devwils/baking-app/backend/internal/httpx"
@@ -14,7 +15,11 @@ import (
 
 // WebhookOptions configures the webhook endpoint.
 type WebhookOptions struct {
-	Secret string
+	// SigningSecret (whsec_…, optional) verifies the Paystack-Signature
+	// header. Without it, a delivery carrying that header is refused.
+	SigningSecret string
+	// SecretKey (sk_test_…) verifies the legacy X-Paystack-Signature header.
+	SecretKey string
 	// AllowedIPs, when set, is an extra check on top of the signature.
 	AllowedIPs []string
 	// ProxyHops is how many proxies sit between Paystack and the API
@@ -31,8 +36,8 @@ type webhookPayload struct {
 	} `json:"data"`
 }
 
-// WebhookHandler serves POST /api/v1/webhooks/paystack. The signature and
-// timestamp are checked before anything else reads the body.
+// WebhookHandler serves POST /api/v1/webhooks/paystack. The signature is
+// checked before anything else reads the body (see verifyDelivery).
 func WebhookHandler(svc *payments.Service, provider payments.Provider, opts WebhookOptions) http.Handler {
 	now := opts.Now
 	if now == nil {
@@ -58,8 +63,8 @@ func WebhookHandler(svc *payments.Service, provider payments.Provider, opts Webh
 			httpx.WriteError(w, r, httpx.Invalid("The request body could not be read."))
 			return
 		}
-		if err := VerifySignature(r.Header.Get(SignatureHeader), body, opts.Secret, now()); err != nil {
-			log.Warn("webhook rejected", "reason", err.Error())
+		if header, err := verifyDelivery(r.Header, body, opts, now()); err != nil {
+			log.Warn("webhook rejected", "header", header, "reason", err.Error())
 			httpx.WriteError(w, r, httpx.E(http.StatusUnauthorized, "invalid_signature", "The webhook signature is not valid."))
 			return
 		}
@@ -90,4 +95,21 @@ func WebhookHandler(svc *payments.Service, provider payments.Provider, opts Webh
 		}
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{"received": true, "outcome": outcome})
 	})
+}
+
+// verifyDelivery checks whichever signature the delivery carries and
+// reports which header it checked.
+//
+// A Paystack-Signature header, when present, decides on its own: if it
+// fails, the request is refused even when a valid X-Paystack-Signature
+// comes with it, so the newer scheme's timestamp window cannot be dodged
+// by adding the old header. Only a delivery without it is checked against
+// X-Paystack-Signature, which has no timestamp. Replays of those are
+// harmless: each event is processed once, and every payment is verified
+// with Paystack's API before an order is marked paid.
+func verifyDelivery(h http.Header, body []byte, opts WebhookOptions, now time.Time) (string, error) {
+	if values, present := h[http.CanonicalHeaderKey(SignatureHeader)]; present {
+		return SignatureHeader, VerifySignature(strings.Join(values, ","), body, opts.SigningSecret, now)
+	}
+	return LegacySignatureHeader, VerifyLegacySignature(h.Get(LegacySignatureHeader), body, opts.SecretKey)
 }

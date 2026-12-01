@@ -195,3 +195,125 @@ func TestWebhookIgnoresOtherEvents(t *testing.T) {
 		t.Fatalf("status = %s", got)
 	}
 }
+
+// An account whose dashboard offers no signing secret (like the live
+// demo's) is verified with the old X-Paystack-Signature header: the hex
+// HMAC-SHA512 of the raw body, keyed with the secret key.
+func TestWebhookOldSignatureWithoutSigningSecret(t *testing.T) {
+	h := newHarness(t, harnessOpts{noWebhookSecret: true})
+	c := h.registerClient("legacy@example.com")
+	o := c.checkout("lemon-tart", 1)
+	h.paystack.pay(o.Reference)
+	body := chargeSuccess(o.Reference, o.TotalMinor)
+	oldHeader := paystack.LegacySignatureHeader
+
+	t.Run("no signature header is refused", func(t *testing.T) {
+		expectStatus(t, h.webhookWith(body, nil), http.StatusUnauthorized)
+	})
+	t.Run("old header signed with the wrong key is refused", func(t *testing.T) {
+		r := h.webhookWith(body, map[string]string{oldHeader: paystack.LegacySignatureHeaderValue(body, "sk_test_someone_else")})
+		expectStatus(t, r, http.StatusUnauthorized)
+		if code := r.errorCode(t); code != "invalid_signature" {
+			t.Fatalf("code = %q", code)
+		}
+	})
+	t.Run("old header for a different body is refused", func(t *testing.T) {
+		r := h.webhookWith(chargeSuccess(o.Reference, 1), map[string]string{oldHeader: legacySignature(body)})
+		expectStatus(t, r, http.StatusUnauthorized)
+	})
+	t.Run("new header is refused while no signing secret is set", func(t *testing.T) {
+		// Signed with the empty key, which anyone can compute. It must not
+		// pass, and the valid old header beside it must not rescue it.
+		r := h.webhookWith(body, map[string]string{
+			paystack.SignatureHeader: paystack.SignatureHeaderValue(h.clock.Now(), body, ""),
+			oldHeader:                legacySignature(body),
+		})
+		expectStatus(t, r, http.StatusUnauthorized)
+	})
+	if got := c.order(o.ID).Status; got != "pending_payment" {
+		t.Fatalf("status after rejected webhooks = %s, want pending_payment", got)
+	}
+	if h.paystack.verifies() != 0 {
+		t.Fatal("rejected webhooks must not reach the verify endpoint")
+	}
+
+	r := h.webhookWith(body, map[string]string{oldHeader: legacySignature(body)})
+	expectStatus(t, r, http.StatusOK)
+	if !contains(string(r.body), `"outcome":"paid"`) {
+		t.Fatalf("old-style delivery: %s", r.body)
+	}
+	if got := c.order(o.ID).Status; got != "paid" {
+		t.Fatalf("status = %s, want paid", got)
+	}
+
+	// Old-style signatures carry no timestamp, so a captured delivery can be
+	// sent again at any time. It is processed once; the replay changes
+	// nothing and does not even call Paystack again.
+	r = h.webhookWith(body, map[string]string{oldHeader: legacySignature(body)})
+	expectStatus(t, r, http.StatusOK)
+	if !contains(string(r.body), `"outcome":"duplicate"`) {
+		t.Fatalf("replay: %s", r.body)
+	}
+	if n := countRows(t, h.store, "SELECT count(*) FROM payment_events"); n != 1 {
+		t.Fatalf("payment_events = %d, want 1", n)
+	}
+	if h.paystack.verifies() != 1 {
+		t.Fatalf("verify calls = %d, want 1", h.paystack.verifies())
+	}
+}
+
+// With a signing secret set, a Paystack-Signature header decides on its own:
+// when present it must pass, and a valid old header sent alongside cannot
+// rescue it. A delivery with only the old header is still accepted.
+func TestWebhookNewSignatureIsNeverBypassed(t *testing.T) {
+	h := newHarness(t, harnessOpts{})
+	c := h.registerClient("both@example.com")
+	a := c.checkout("lemon-tart", 1)
+	b := c.checkout("sourdough", 1)
+	h.paystack.pay(a.Reference)
+	h.paystack.pay(b.Reference)
+	bodyA := chargeSuccess(a.Reference, a.TotalMinor)
+	bodyB := chargeSuccess(b.Reference, b.TotalMinor)
+
+	t.Run("invalid new header with a valid old header is refused", func(t *testing.T) {
+		r := h.webhookWith(bodyA, map[string]string{
+			paystack.SignatureHeader:       paystack.SignatureHeaderValue(h.clock.Now(), bodyA, "whsec_wrong_secret"),
+			paystack.LegacySignatureHeader: legacySignature(bodyA),
+		})
+		expectStatus(t, r, http.StatusUnauthorized)
+		if code := r.errorCode(t); code != "invalid_signature" {
+			t.Fatalf("code = %q", code)
+		}
+	})
+	t.Run("stale new header with a valid old header is refused", func(t *testing.T) {
+		r := h.webhookWith(bodyA, map[string]string{
+			paystack.SignatureHeader:       paystack.SignatureHeaderValue(h.clock.Now().Add(-6*time.Minute), bodyA, testWebhookSecret),
+			paystack.LegacySignatureHeader: legacySignature(bodyA),
+		})
+		expectStatus(t, r, http.StatusUnauthorized)
+	})
+	if got := c.order(a.ID).Status; got != "pending_payment" {
+		t.Fatalf("status after rejected webhooks = %s, want pending_payment", got)
+	}
+	if h.paystack.verifies() != 0 {
+		t.Fatal("rejected webhooks must not reach the verify endpoint")
+	}
+
+	// The new header on its own still works.
+	r := h.signedWebhook(bodyA)
+	expectStatus(t, r, http.StatusOK)
+	if !contains(string(r.body), `"outcome":"paid"`) {
+		t.Fatalf("new-style delivery: %s", r.body)
+	}
+	// So does the old header on its own, with a signing secret set.
+	r = h.webhookWith(bodyB, map[string]string{paystack.LegacySignatureHeader: legacySignature(bodyB)})
+	expectStatus(t, r, http.StatusOK)
+	if !contains(string(r.body), `"outcome":"paid"`) {
+		t.Fatalf("old-style delivery: %s", r.body)
+	}
+	for _, id := range []string{a.ID, b.ID} {
+		if got := c.order(id).Status; got != "paid" {
+			t.Fatalf("order %s status = %s, want paid", id, got)
+		}
+	}
+}

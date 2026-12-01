@@ -37,13 +37,20 @@ sequenceDiagram
   B->>P: pay in Paystack popup
   P-->>B: onSuccess (a hint only)
   B->>A: poll GET /orders/:id
-  P->>A: webhook charge.success (Paystack-Signature)
-  A->>A: check HMAC-SHA512 and 300s timestamp window
+  P->>A: webhook charge.success (Paystack-Signature or X-Paystack-Signature)
+  A->>A: check the HMAC-SHA512 signature (and, for Paystack-Signature, the 300s timestamp window)
   A->>DB: record event once (unique provider+reference+type)
   A->>P: GET /transaction/verify/:reference
   A->>DB: lock order, check amount and currency, mark paid
   A-->>B: next poll shows "paid"
 ```
+
+Paystack signs webhooks in one of two ways, and the API accepts both:
+
+- **`Paystack-Signature`** (newer): an HMAC-SHA512 of `timestamp.body`, keyed with a `whsec_` signing secret, and refused if the timestamp is more than 5 minutes off. This is checked only when `PAYSTACK_WEBHOOK_SECRET` is set. If this header is present and fails, the webhook is refused, even when a valid old-style header comes with it.
+- **`X-Paystack-Signature`** (older, still the only one on accounts whose dashboard offers no signing secret): an HMAC-SHA512 of the raw body, keyed with `PAYSTACK_SECRET_KEY`, compared in constant time. It carries no timestamp, so the 5-minute window does not apply.
+
+Replaying a captured webhook of either kind is harmless. Each event is processed only once, and every payment is verified with Paystack's API before an order is marked paid.
 
 An order unpaid after 30 minutes expires and a sweeper releases its stock. A payment that lands after that is recorded as `refund_required`, logged, and shown on the staff board. It never revives the order.
 
@@ -119,6 +126,8 @@ The tests aimed at what can fail quietly:
 | --- | --- |
 | 50 concurrent checkouts against 10 units sell exactly 10 | `TestConcurrentCheckoutsNeverOversell` |
 | A replayed webhook changes the order once; a forged or stale signature gets 401 | `TestWebhookIsIdempotentAndSigned` |
+| With no signing secret, an old-style `X-Paystack-Signature` webhook is accepted; a wrong one, a missing one or a replay changes nothing | `TestWebhookOldSignatureWithoutSigningSecret` |
+| A failing `Paystack-Signature` is refused even with a valid `X-Paystack-Signature` beside it | `TestWebhookNewSignatureIsNeverBypassed` |
 | User B gets a 404 for user A's order | `TestCustomersSeeOnlyTheirOwnOrders` |
 | Expiry releases stock; a late payment never revives the order | `TestExpiryAndLatePayment` |
 | Staff can only move an order one step forward | `TestAdminStatusTransitions` |
@@ -153,8 +162,8 @@ JSON over HTTPS under `/api/v1`. Every error has the same shape, `{"code": "sold
 | `COOKIE_SECURE` | `true` in production | Cannot be off in production |
 | `TRUST_PROXY` | `0` | How many proxies in front of the API append to `X-Forwarded-For`, so rate limits see the client IP: `2` behind Vercel's rewrite to Render, `1` for Render alone (`true` also means 1). The address is read that many entries from the right, so a client can't forge it. Each access-log line records the address used |
 | `PAYMENT_PROVIDER` | `paystack`, or `fake` in development without keys | `fake` is refused in production |
-| `PAYSTACK_SECRET_KEY` | | Must be `sk_test_…`; live keys are refused |
-| `PAYSTACK_WEBHOOK_SECRET` | | The webhook signing secret, `whsec_…` |
+| `PAYSTACK_SECRET_KEY` | | Must be `sk_test_…`; live keys are refused. Also verifies webhooks signed with `X-Paystack-Signature` |
+| `PAYSTACK_WEBHOOK_SECRET` | | Optional. The webhook signing secret, `whsec_…`, if your Paystack dashboard offers one; it verifies the newer `Paystack-Signature` header. Leave it unset otherwise |
 | `PAYSTACK_WEBHOOK_IP_ALLOWLIST` | `false` | Also require Paystack's published IPs (`PAYSTACK_WEBHOOK_IPS` to override) |
 | `BAKERY_TIMEZONE` | `Africa/Lagos` | Decides what "today" is |
 | `CURRENCY` | `NGN` | Amounts are in its smallest unit |
@@ -171,7 +180,7 @@ JSON over HTTPS under `/api/v1`. Every error has the same shape, `{"code": "sold
    - **Go**: build command `go build -tags netgo -ldflags '-s -w' -o app ./cmd/api`, start command `./app`.
    - **Docker**: it builds from `backend/Dockerfile`; leave the start command empty.
 
-   Set the health check path to `/readyz`. The API runs its migrations on start under an advisory lock, and the binary carries them, so it needs no other files. Set `APP_ENV=production`, `DATABASE_URL` (the internal URL), `ALLOWED_ORIGINS` and `APP_BASE_URL` (your Vercel address), `TRUST_PROXY=2`, `DEMO_MODE=true` and the two Paystack **test** secrets. Render sets `PORT` itself. In production the API refuses to start without the Paystack keys.
+   Set the health check path to `/readyz`. The API runs its migrations on start under an advisory lock, and the binary carries them, so it needs no other files. Set `APP_ENV=production`, `DATABASE_URL` (the internal URL), `ALLOWED_ORIGINS` and `APP_BASE_URL` (your Vercel address), `TRUST_PROXY=2`, `DEMO_MODE=true` and `PAYSTACK_SECRET_KEY` (your **test** secret key), plus `PAYSTACK_WEBHOOK_SECRET` only if your Paystack dashboard offers a signing secret. Render sets `PORT` itself. In production the API refuses to start without `PAYSTACK_SECRET_KEY`.
 3. **Vercel**: import the repo with root directory `frontend`. Edit the `/api` rewrite in `frontend/vercel.json` to point at your `onrender.com` address.
 4. **Paystack** (test mode): set the webhook URL to `https://<your-service>.onrender.com/api/v1/webhooks/paystack`, straight to Render rather than through Vercel.
 
