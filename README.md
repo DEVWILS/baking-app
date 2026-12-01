@@ -175,12 +175,12 @@ JSON over HTTPS under `/api/v1`. Every error has the same shape, `{"code": "sold
 
 ## Deploy
 
-1. **Render, database**: create a Postgres database and copy its *Internal Database URL*.
+1. **Neon, database**: create a project and copy its **direct** connection string, the one whose host does *not* contain `-pooler` (turn off connection pooling in Neon's Connect dialog). Keep `sslmode=require` on it; if Neon also adds `channel_binding=require`, keep that too, because the driver supports it. Don't use the pooled string: the API takes a session-level advisory lock when it starts, to run migrations safely, and Neon's pooled connections do not support that.
 2. **Render, API**: create a Web Service from this repo with root directory `backend`, then choose a runtime:
    - **Go**: build command `go build -tags netgo -ldflags '-s -w' -o app ./cmd/api`, start command `./app`.
    - **Docker**: it builds from `backend/Dockerfile`; leave the start command empty.
 
-   Set the health check path to `/readyz`. The API runs its migrations on start under an advisory lock, and the binary carries them, so it needs no other files. Set `APP_ENV=production`, `DATABASE_URL` (the internal URL), `ALLOWED_ORIGINS` and `APP_BASE_URL` (your Vercel address), `TRUST_PROXY=2`, `DEMO_MODE=true` and `PAYSTACK_SECRET_KEY` (your **test** secret key), plus `PAYSTACK_WEBHOOK_SECRET` only if your Paystack dashboard offers a signing secret. Render sets `PORT` itself. In production the API refuses to start without `PAYSTACK_SECRET_KEY`.
+   Set the health check path to `/readyz`. The API runs its migrations on start under an advisory lock, and the binary carries them, so it needs no other files. Set `APP_ENV=production`, `DATABASE_URL` (Neon's direct connection string, with `sslmode=require`), `ALLOWED_ORIGINS` and `APP_BASE_URL` (your Vercel address), `TRUST_PROXY=2`, `DEMO_MODE=true` and `PAYSTACK_SECRET_KEY` (your **test** secret key), plus `PAYSTACK_WEBHOOK_SECRET` only if your Paystack dashboard offers a signing secret. Render sets `PORT` itself. In production the API refuses to start without `PAYSTACK_SECRET_KEY`.
 3. **Vercel**: import the repo with root directory `frontend`. Edit the `/api` rewrite in `frontend/vercel.json` to point at your `onrender.com` address.
 4. **Paystack** (test mode): set the webhook URL to `https://<your-service>.onrender.com/api/v1/webhooks/paystack`, straight to Render rather than through Vercel.
 
