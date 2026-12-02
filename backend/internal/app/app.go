@@ -3,6 +3,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"time"
@@ -79,6 +80,7 @@ func New(d Deps) *App {
 		Currency: cfg.Currency, PaymentWindow: cfg.PaymentWindow, AppBaseURL: cfg.AppBaseURL, Now: now,
 	})
 	sweeper := jobs.NewSweeper(d.Store, orderSvc, menuSvc, cfg.SweepInterval, d.Logger, now)
+	orderSvc.SetSettler(verifyOnRead{provider: d.Provider, payments: paymentSvc}, now)
 
 	authLimit := httpx.Limit(httpx.NewRateLimiter(limits.AuthEvery, limits.AuthBurst), cfg.ProxyHops)
 	checkoutLimit := httpx.Limit(httpx.NewRateLimiter(limits.CheckoutEvery, limits.CheckoutBurst), cfg.ProxyHops)
@@ -157,5 +159,66 @@ func New(d Deps) *App {
 	return &App{
 		Handler: handler, Auth: authSvc, Menu: menuSvc, Orders: orderSvc,
 		Checkout: checkoutSvc, Payments: paymentSvc, Sweeper: sweeper, Calendar: cal,
+	}
+}
+
+// verifyOnReadTimeout bounds the provider call, and then the database work,
+// that a customer's page view waits on.
+const verifyOnReadTimeout = 5 * time.Second
+
+// verifyOnRead implements orders.Settler: the safety net for a webhook that
+// is late or never arrives. It asks the provider about the order's payment
+// once and does nothing else unless the provider reports a success for this
+// reference. Only then does it hand a charge.success event to
+// payments.Service, which applies the same checks a webhook gets (amount,
+// currency, row locks, once per event). A webhook for the same payment that
+// comes later is answered as a duplicate.
+type verifyOnRead struct {
+	provider payments.Provider
+	payments *payments.Service
+}
+
+func (v verifyOnRead) SettlePending(ctx context.Context, o db.Order) {
+	if o.Provider != v.provider.Name() {
+		return
+	}
+	log := httpx.Logger(ctx).With("order_id", o.ID)
+	// A customer closing the tab must not cut a confirmation off halfway,
+	// so this work outlives the request (with its own timeouts).
+	ctx = context.WithoutCancel(ctx)
+
+	verifyCtx, cancel := context.WithTimeout(ctx, verifyOnReadTimeout)
+	tx, err := v.provider.Verify(verifyCtx, o.ProviderReference)
+	cancel()
+	if err != nil {
+		log.Warn("verify-on-read: could not check the payment with the provider",
+			"reference", o.ProviderReference, "error", err.Error())
+		return
+	}
+	if tx.Status != payments.TxSuccess || tx.Reference != o.ProviderReference {
+		// The usual answer while the customer has not paid yet.
+		log.Info("verify-on-read: payment not confirmed by the provider",
+			"reference", o.ProviderReference, "verify_status", tx.Status)
+		return
+	}
+
+	payload, _ := json.Marshal(map[string]any{
+		"source":    payments.SourceVerifyOnRead,
+		"note":      "built from this API's own call to the provider's verify endpoint, not a webhook",
+		"reference": tx.Reference,
+		"status":    tx.Status,
+		"amount":    tx.AmountMinor,
+		"currency":  tx.Currency,
+	})
+	processCtx, cancel := context.WithTimeout(ctx, verifyOnReadTimeout)
+	defer cancel()
+	if _, err := v.payments.ProcessVerified(processCtx, log, v.provider, payments.Event{
+		Type:      payments.EventChargeSuccess,
+		Reference: o.ProviderReference,
+		Payload:   payload,
+		Source:    payments.SourceVerifyOnRead,
+	}, tx); err != nil {
+		log.Warn("verify-on-read: could not apply the confirmed payment",
+			"reference", o.ProviderReference, "error", err.Error())
 	}
 }

@@ -38,7 +38,7 @@ func TestWebhookIsIdempotentAndSigned(t *testing.T) {
 		tampered := chargeSuccess(o.Reference, 1)
 		expectStatus(t, h.webhook(tampered, sig), http.StatusUnauthorized)
 	})
-	if got := c.order(o.ID).Status; got != "pending_payment" {
+	if got := h.orderStatus(o.ID); got != "pending_payment" {
 		t.Fatalf("status after rejected webhooks = %s, want pending_payment", got)
 	}
 	if h.paystack.verifies() != 0 {
@@ -230,7 +230,7 @@ func TestWebhookOldSignatureWithoutSigningSecret(t *testing.T) {
 		})
 		expectStatus(t, r, http.StatusUnauthorized)
 	})
-	if got := c.order(o.ID).Status; got != "pending_payment" {
+	if got := h.orderStatus(o.ID); got != "pending_payment" {
 		t.Fatalf("status after rejected webhooks = %s, want pending_payment", got)
 	}
 	if h.paystack.verifies() != 0 {
@@ -292,7 +292,7 @@ func TestWebhookNewSignatureIsNeverBypassed(t *testing.T) {
 		})
 		expectStatus(t, r, http.StatusUnauthorized)
 	})
-	if got := c.order(a.ID).Status; got != "pending_payment" {
+	if got := h.orderStatus(a.ID); got != "pending_payment" {
 		t.Fatalf("status after rejected webhooks = %s, want pending_payment", got)
 	}
 	if h.paystack.verifies() != 0 {

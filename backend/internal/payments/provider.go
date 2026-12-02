@@ -1,7 +1,19 @@
 // Package payments confirms orders as paid. The browser's "payment done"
-// callback is only a hint: an order becomes paid only when a signed
-// provider event arrives and the provider's own verify endpoint agrees on
-// status, amount and currency.
+// callback is only a hint: an order becomes paid only when this API's own
+// call to the provider's verify endpoint agrees on status, amount and
+// currency.
+//
+// Two things prompt that call. The primary one is a signed webhook from the
+// provider. The other is a safety net for a webhook that is late or never
+// arrives: when customers view their own pending order, the API asks the
+// provider directly (verify-on-read, at most once per order every 10
+// seconds; see orders.Settler). Both paths settle through Service, so an
+// event is applied once, whichever arrives first.
+//
+// The gap that remains: verify-on-read never touches an expired order. If
+// an order expires before its webhook or a visit confirms it, the payment
+// is recorded as refund_required when the webhook does arrive, as before;
+// if the webhook never arrives, only the provider's dashboard shows it.
 package payments
 
 import (
@@ -48,10 +60,21 @@ type Transaction struct {
 // EventChargeSuccess is the provider-neutral name for a completed charge.
 const EventChargeSuccess = "charge.success"
 
-// Event is a webhook delivery whose signature has already been checked.
+// Event is a payment event to settle: a webhook delivery whose signature
+// has already been checked, or a charge.success built from this API's own
+// verify call.
 type Event struct {
 	Type            string
 	Reference       string
 	ProviderEventID string
 	Payload         []byte
+	// Source says how the event reached the API (SourceWebhook or
+	// SourceVerifyOnRead). It is logged, not trusted for anything.
+	Source string
 }
+
+// Event sources, for the logs.
+const (
+	SourceWebhook      = "webhook"
+	SourceVerifyOnRead = "verify-on-read"
+)

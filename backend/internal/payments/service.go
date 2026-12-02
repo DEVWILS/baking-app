@@ -47,8 +47,21 @@ func NewService(store *db.Store) *Service {
 // An error means the event could not be settled yet; the webhook handler
 // answers 500 so the provider retries it later.
 func (s *Service) Process(ctx context.Context, log *slog.Logger, p Provider, ev Event) (Outcome, error) {
+	return s.process(ctx, log, p, ev, nil)
+}
+
+// ProcessVerified is Process for a charge.success event whose transaction
+// the caller has just fetched with p.Verify itself, so step 3 does not ask
+// the provider a second time. Every other step, and every check on the
+// result, is the same. tx must be that Verify result, never anything taken
+// from a webhook body.
+func (s *Service) ProcessVerified(ctx context.Context, log *slog.Logger, p Provider, ev Event, tx Transaction) (Outcome, error) {
+	return s.process(ctx, log, p, ev, &tx)
+}
+
+func (s *Service) process(ctx context.Context, log *slog.Logger, p Provider, ev Event, verified *Transaction) (Outcome, error) {
 	key := db.GetPaymentEventParams{Provider: p.Name(), Reference: ev.Reference, EventType: ev.Type}
-	log = log.With("provider", p.Name(), "reference", ev.Reference, "event_type", ev.Type, "provider_event_id", ev.ProviderEventID)
+	log = log.With("provider", p.Name(), "reference", ev.Reference, "event_type", ev.Type, "provider_event_id", ev.ProviderEventID, "source", ev.Source)
 
 	payload := ev.Payload
 	if !json.Valid(payload) {
@@ -74,7 +87,11 @@ func (s *Service) Process(ctx context.Context, log *slog.Logger, p Provider, ev 
 	}
 
 	var tx Transaction
-	if ev.Type == EventChargeSuccess {
+	switch {
+	case ev.Type != EventChargeSuccess:
+	case verified != nil:
+		tx = *verified
+	default:
 		// Called outside any database transaction: no row stays locked
 		// while we wait on the network.
 		tx, err = p.Verify(ctx, ev.Reference)

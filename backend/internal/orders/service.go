@@ -12,6 +12,9 @@ import (
 
 type Service struct {
 	store *db.Store
+	// settler and settleGate are set by SetSettler (verify-on-read).
+	settler    Settler
+	settleGate *attemptGate
 }
 
 func NewService(store *db.Store) *Service {

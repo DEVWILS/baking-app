@@ -33,6 +33,10 @@ type Provider struct {
 	txs map[string]*transaction
 	// InitErr, when set, makes Initialize fail. Tests use it.
 	InitErr error
+	// verifyErr makes Verify fail, and verifies counts its calls; tests
+	// use them through SetVerifyErr and Verifies.
+	verifyErr error
+	verifies  int
 }
 
 func New() *Provider {
@@ -54,6 +58,10 @@ func (p *Provider) Initialize(_ context.Context, req payments.InitRequest) (paym
 func (p *Provider) Verify(_ context.Context, reference string) (payments.Transaction, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.verifies++
+	if p.verifyErr != nil {
+		return payments.Transaction{}, p.verifyErr
+	}
 	tx, ok := p.txs[reference]
 	if !ok {
 		return payments.Transaction{}, errors.New("fake provider: unknown reference")
@@ -65,6 +73,21 @@ func (p *Provider) Verify(_ context.Context, reference string) (payments.Transac
 	return payments.Transaction{
 		Reference: reference, Status: status, AmountMinor: tx.amount, Currency: tx.currency, PaidAt: tx.paidAt,
 	}, nil
+}
+
+// SetVerifyErr makes every later Verify call fail with err (nil restores
+// normal answers).
+func (p *Provider) SetVerifyErr(err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.verifyErr = err
+}
+
+// Verifies reports how many times Verify has been called.
+func (p *Provider) Verifies() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.verifies
 }
 
 // Settle records a successful payment of amount for reference.
@@ -111,6 +134,7 @@ func PayHandler(p *Provider, svc *payments.Service, store *db.Store) http.Handle
 		outcome, err := svc.Process(r.Context(), httpx.Logger(r.Context()), p, payments.Event{
 			Type: payments.EventChargeSuccess, Reference: order.ProviderReference,
 			ProviderEventID: "fake-" + order.ProviderReference, Payload: payload,
+			Source: payments.SourceWebhook,
 		})
 		if err != nil {
 			httpx.WriteError(w, r, err)

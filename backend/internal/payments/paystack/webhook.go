@@ -86,6 +86,7 @@ func WebhookHandler(svc *payments.Service, provider payments.Provider, opts Webh
 			Reference:       p.Data.Reference,
 			ProviderEventID: p.Data.ID.String(),
 			Payload:         body,
+			Source:          payments.SourceWebhook,
 		})
 		if err != nil {
 			// Not settled yet: a 500 makes Paystack retry the delivery.

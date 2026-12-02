@@ -19,3 +19,13 @@ Payments sit behind a `payments.Provider` interface (`Initialize`, `Verify`). Pa
 - A Stripe adapter needs only the same two methods plus its own webhook signature check.
 - Confirmation waits on Paystack's webhook, so the order page polls for a few seconds.
 - The API refuses live keys (`sk_live_`) and the fake provider in production.
+
+## Update, 2026-12-02: verify-on-read as a safety net
+
+On a free-tier host a webhook can arrive late (Paystack's test mode retries about once an hour) or not at all, which left a customer who had paid looking at "Awaiting payment".
+
+- The webhook stays the primary path, and nothing above changes for it.
+- When customers view one of their own pending orders (`GET /orders/{id}`, or `GET /orders` for at most the three newest pending ones), the API also asks Paystack's verify endpoint itself, at most once per order every 10 seconds, with a 5-second timeout.
+- The trust rule is the same: an order becomes paid only when this API's own verify call agrees on status, amount and currency. If the call fails or does not report a success, nothing is recorded and the order is left as it was. On a success, a `charge.success` event goes through the same processing as a webhook (amount and currency check, row locks, unique event key), so whichever comes first applies it and the other is answered as a duplicate.
+- Expired, paid and other customers' orders are never checked.
+- The gap that remains: an order that expires before any webhook or visit confirms it is still handled by the existing flow. Its payment is recorded as `refund_required` when the webhook arrives; if the webhook never arrives, only the Paystack dashboard shows the payment.

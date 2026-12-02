@@ -12,6 +12,8 @@ import (
 )
 
 // List serves GET /api/v1/orders: the signed-in customer's own orders.
+// Up to three of the newest pending ones are first checked with the
+// payment provider (see SetSettler).
 func (s *Service) List(w http.ResponseWriter, r *http.Request) {
 	user, err := auth.UserFrom(r.Context())
 	if err != nil {
@@ -22,6 +24,13 @@ func (s *Service) List(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
+	}
+	if s.settle(r.Context(), newestPending(rows, settleListLimit)) {
+		rows, err = s.store.ListOrdersForUser(r.Context(), user.ID)
+		if err != nil {
+			httpx.WriteError(w, r, err)
+			return
+		}
 	}
 	ids := make([]uuid.UUID, len(rows))
 	for i, o := range rows {
@@ -41,7 +50,8 @@ func (s *Service) List(w http.ResponseWriter, r *http.Request) {
 
 // Get serves GET /api/v1/orders/{id}. Another customer's order, or an id
 // that is not a UUID, is a plain 404: the response never reveals whether
-// the order exists.
+// the order exists. A pending order is first checked with the payment
+// provider (see SetSettler).
 func (s *Service) Get(w http.ResponseWriter, r *http.Request) {
 	user, err := auth.UserFrom(r.Context())
 	if err != nil {
@@ -53,7 +63,8 @@ func (s *Service) Get(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, r, httpx.ErrNotFound)
 		return
 	}
-	o, err := s.store.GetOrderForUser(r.Context(), db.GetOrderForUserParams{ID: id, UserID: user.ID})
+	params := db.GetOrderForUserParams{ID: id, UserID: user.ID}
+	o, err := s.store.GetOrderForUser(r.Context(), params)
 	if db.IsNoRows(err) {
 		httpx.WriteError(w, r, httpx.ErrNotFound)
 		return
@@ -61,6 +72,12 @@ func (s *Service) Get(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		httpx.WriteError(w, r, err)
 		return
+	}
+	if s.settle(r.Context(), []db.Order{o}) {
+		if o, err = s.store.GetOrderForUser(r.Context(), params); err != nil {
+			httpx.WriteError(w, r, err)
+			return
+		}
 	}
 	items, err := s.itemsByOrder(r.Context(), []uuid.UUID{o.ID})
 	if err != nil {

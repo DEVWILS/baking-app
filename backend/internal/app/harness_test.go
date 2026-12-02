@@ -303,6 +303,18 @@ func (c *client) checkout(slug string, qty int) orderJSON {
 	return out.Order
 }
 
+// orderStatus reads an order's status straight from the database. Webhook
+// tests use it instead of GET /orders/{id}, which would ask the provider
+// itself (verify-on-read) and so test something else.
+func (h *harness) orderStatus(id string) string {
+	h.t.Helper()
+	var status string
+	if err := h.store.Pool.QueryRow(context.Background(), "SELECT status FROM orders WHERE id = $1::uuid", id).Scan(&status); err != nil {
+		h.t.Fatal(err)
+	}
+	return status
+}
+
 func (c *client) order(id string) orderJSON {
 	c.h.t.Helper()
 	r := c.do(http.MethodGet, "/api/v1/orders/"+id, nil)

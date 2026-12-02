@@ -20,7 +20,7 @@ flowchart LR
 
 - The browser sees **one origin**. Vercel rewrites `/api/*` to the API, so the session cookie is first-party and there is no CORS.
 - **Card details never touch the API.** They go straight to Paystack's checkout.
-- **Paystack calls the API directly** for webhooks (not through Vercel), and only a signed webhook can move an order to paid.
+- **Paystack calls the API directly** for webhooks (not through Vercel). An order moves to paid only when the API's own call to Paystack's verify endpoint agrees, prompted by a signed webhook or, as a safety net, by the customer viewing the pending order.
 
 ## How a payment is confirmed
 
@@ -37,6 +37,10 @@ sequenceDiagram
   B->>P: pay in Paystack popup
   P-->>B: onSuccess (a hint only)
   B->>A: poll GET /orders/:id
+  opt webhook late or lost (verify-on-read, once per order per 10 s)
+    A->>P: GET /transaction/verify/:reference
+    A->>DB: only on success, the same processing as a webhook
+  end
   P->>A: webhook charge.success (Paystack-Signature or X-Paystack-Signature)
   A->>A: check the HMAC-SHA512 signature (and, for Paystack-Signature, the 300s timestamp window)
   A->>DB: record event once (unique provider+reference+type)
@@ -52,12 +56,14 @@ Paystack signs webhooks in one of two ways, and the API accepts both:
 
 Replaying a captured webhook of either kind is harmless. Each event is processed only once, and every payment is verified with Paystack's API before an order is marked paid.
 
-An order unpaid after 30 minutes expires and a sweeper releases its stock. A payment that lands after that is recorded as `refund_required`, logged, and shown on the staff board. It never revives the order.
+**If the webhook is late or lost.** The webhook is the primary path, but on a free-tier host it can arrive late (test mode retries about once an hour) or not at all. So when customers view one of their own pending orders (`GET /orders/{id}`, or the three newest pending ones on `GET /orders`), the API asks Paystack's verify endpoint itself: at most once per order every 10 seconds, with a 5-second timeout. If that call fails or does not report a success, nothing is recorded and the page loads as usual. A success goes through the same processing as a webhook (amount and currency checked, the order row locked, the event recorded once), so whichever comes first marks the order paid and the other is answered as a duplicate. Expired, paid and other customers' orders are never checked.
+
+An order unpaid after 30 minutes expires and a sweeper releases its stock. A payment that lands after that is recorded as `refund_required`, logged, and shown on the staff board. It never revives the order. This is also the gap that remains: an order that expires before any webhook or visit confirms it is handled this way when its webhook arrives, and if the webhook never arrives, only the Paystack dashboard shows the payment.
 
 ```mermaid
 stateDiagram-v2
   [*] --> pending_payment
-  pending_payment --> paid: verified webhook
+  pending_payment --> paid: verified payment (webhook or verify-on-read)
   pending_payment --> expired: 30 minutes unpaid
   paid --> preparing: staff
   preparing --> ready: staff
@@ -130,6 +136,7 @@ The tests aimed at what can fail quietly:
 | A replayed webhook changes the order once; a forged or stale signature gets 401 | `TestWebhookIsIdempotentAndSigned` |
 | With no signing secret, an old-style `X-Paystack-Signature` webhook is accepted; a wrong one, a missing one or a replay changes nothing | `TestWebhookOldSignatureWithoutSigningSecret` |
 | A failing `Paystack-Signature` is refused even with a valid `X-Paystack-Signature` beside it | `TestWebhookNewSignatureIsNeverBypassed` |
+| Paid at Paystack but no webhook yet: viewing the order marks it paid once, and the later webhook is a duplicate. A failed check, a wrong amount, an expired or another customer's order changes nothing; one check per order per 10 seconds, three per list | `TestVerifyOnRead*` |
 | User B gets a 404 for user A's order | `TestCustomersSeeOnlyTheirOwnOrders` |
 | Expiry releases stock; a late payment never revives the order | `TestExpiryAndLatePayment` |
 | Staff can only move an order one step forward | `TestAdminStatusTransitions` |
@@ -147,7 +154,7 @@ JSON over HTTPS under `/api/v1`. Every error has the same shape, `{"code": "sold
 | Menu | `GET /products?date=`, `GET /products/{slug}` | Anyone |
 | Auth | `POST /auth/register`, `POST /auth/login`, `POST /auth/logout`, `GET /auth/me` | Anyone, then the session |
 | Checkout | `POST /checkout` | Customer |
-| Orders | `GET /orders`, `GET /orders/{id}` | Customer, own orders only |
+| Orders | `GET /orders`, `GET /orders/{id}` | Customer, own orders only; pending ones are checked with Paystack first (see above) |
 | Webhook | `POST /webhooks/paystack` | Paystack, signature required |
 | Admin | `GET /admin/orders`, `PATCH /admin/orders/{id}/status`, `GET`, `POST /admin/products`, `PATCH /admin/products/{id}`, `PUT /admin/inventory` | Admin |
 | Dev only | `POST /dev/fake-payments/{id}/pay` | Customer, fake provider only; refused in production |
