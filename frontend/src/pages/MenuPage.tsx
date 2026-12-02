@@ -58,11 +58,26 @@ export function MenuPage() {
 
   const data = menu.data
   // A basket saved yesterday may point at a day that is no longer open.
+  // Only a settled answer for the day asked about counts: while another
+  // day's menu stands in as a placeholder, or a refetch is under way, its
+  // list of days may be out of date and lead straight back to a closed day.
+  const settled = data !== undefined && !menu.isPlaceholderData && !menu.isFetching
   useEffect(() => {
-    if (data && (!cart.pickupDate || !data.pickupDates.includes(cart.pickupDate))) {
+    if (settled && data && (!cart.pickupDate || !data.pickupDates.includes(cart.pickupDate))) {
       dispatch({ type: 'setDate', date: data.pickupDates[0] ?? data.date })
     }
-  }, [data, cart.pickupDate, dispatch])
+  }, [settled, data, cart.pickupDate, dispatch])
+
+  // The server refuses a day that has closed (a basket saved on an earlier
+  // day, or a tab left open past midnight), so that day's menu never loads.
+  // Forget the saved day and keep the items: the menu is then asked for
+  // without a date and the effect above picks the first open day. Only a
+  // saved day is cleared, so this cannot loop; any other error is shown with
+  // "Try again".
+  const dayClosed = cart.pickupDate !== null && isApiError(menu.error, 'invalid_date')
+  useEffect(() => {
+    if (dayClosed) dispatch({ type: 'clearDate' })
+  }, [dayClosed, dispatch])
 
   const products = useMemo(() => data?.products ?? [], [data])
   const byId = useMemo(() => new Map(products.map((p) => [p.id, p])), [products])
@@ -88,6 +103,11 @@ export function MenuPage() {
         onSuccess: ({ order }) => {
           dispatch({ type: 'clear' })
           navigate(`/orders/${order.id}?pay=1`)
+        },
+        onError: (err) => {
+          // The day closed while the basket waited: move to an open day and
+          // keep the items, as for the menu.
+          if (isApiError(err, 'invalid_pickup_date')) dispatch({ type: 'clearDate' })
         },
       },
     )
@@ -236,6 +256,7 @@ export function MenuPage() {
               <p className="form-error" role="alert">
                 {errorMessage(checkout.error)}
                 {isApiError(checkout.error, 'sold_out') && ' The menu now shows the latest stock.'}
+                {isApiError(checkout.error, 'invalid_pickup_date') && ' The menu now shows the days that are open.'}
               </p>
             )}
             {problems.length > 0 && <p className="form-error">Some items aren't available in that quantity for this day.</p>}

@@ -24,6 +24,17 @@ describe('cartReducer', () => {
     expect(cartReducer(emptyCart, { type: 'add', productId: 9, limit: 0 })).toBe(emptyCart)
   })
 
+  it('forgets the pickup date and keeps the items', () => {
+    let s = cartReducer(emptyCart, { type: 'setDate', date: '2026-11-20' })
+    s = cartReducer(s, { type: 'add', productId: 1, limit: 3 })
+    s = cartReducer(s, { type: 'add', productId: 4, limit: 3 })
+    const items = s.items
+    s = cartReducer(s, { type: 'clearDate' })
+    expect(s).toEqual({ pickupDate: null, items: { '1': 1, '4': 1 } })
+    expect(s.items).toBe(items)
+    expect(cartReducer(s, { type: 'clearDate' })).toBe(s)
+  })
+
   it('keeps the pickup date when clearing', () => {
     let s = cartReducer(emptyCart, { type: 'setDate', date: '2026-11-29' })
     s = cartReducer(s, { type: 'add', productId: 1, limit: 3 })

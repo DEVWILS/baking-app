@@ -13,6 +13,8 @@ export type CartAction =
   | { type: 'remove'; productId: number }
   | { type: 'set'; productId: number; quantity: number }
   | { type: 'setDate'; date: string }
+  // Forgets the pickup day (one that has passed, say) and keeps the items.
+  | { type: 'clearDate' }
   | { type: 'clear' }
 
 export const emptyCart: CartState = { pickupDate: null, items: {} }
@@ -46,6 +48,8 @@ export function cartReducer(state: CartState, action: CartAction): CartState {
     }
     case 'setDate':
       return state.pickupDate === action.date ? state : { ...state, pickupDate: action.date }
+    case 'clearDate':
+      return state.pickupDate === null ? state : { ...state, pickupDate: null }
     case 'clear':
       return { ...state, items: {} }
   }
