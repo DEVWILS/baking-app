@@ -91,8 +91,10 @@ Demo accounts (seeded when `DEMO_MODE=true`, and listed on the login page):
 
 | Role | Email | Password |
 | --- | --- | --- |
-| Customer | `customer@demo.crumbandhearth.test` | `demo-customer-pass` |
-| Admin | `admin@demo.crumbandhearth.test` | `demo-admin-pass` |
+| Customer | `customer@example.com` | `demo-customer-pass` |
+| Admin | `admin@example.com` | `demo-admin-pass` |
+
+Sign-up refuses emails ending in `.test`, `.example`, `.invalid`, `.localhost`, `.local` or `.internal`: payment providers reject those addresses, so such an account could never pay.
 
 To try real Paystack test mode, copy `.env.example` to `.env` and fill in your **test** keys. To receive webhooks locally, expose port 8080 with a tunnel and point the Paystack dashboard's webhook URL at `https://<tunnel>/api/v1/webhooks/paystack`.
 

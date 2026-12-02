@@ -5,11 +5,11 @@ const env = import.meta.env
 
 export const demoAccounts = {
   customer: {
-    email: env.VITE_DEMO_CUSTOMER_EMAIL || 'customer@demo.crumbandhearth.test',
+    email: env.VITE_DEMO_CUSTOMER_EMAIL || 'customer@example.com',
     password: env.VITE_DEMO_CUSTOMER_PASSWORD || 'demo-customer-pass',
   },
   admin: {
-    email: env.VITE_DEMO_ADMIN_EMAIL || 'admin@demo.crumbandhearth.test',
+    email: env.VITE_DEMO_ADMIN_EMAIL || 'admin@example.com',
     password: env.VITE_DEMO_ADMIN_PASSWORD || 'demo-admin-pass',
   },
 }

@@ -1,6 +1,7 @@
 package app_test
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"testing"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/devwils/baking-app/backend/internal/app"
 	"github.com/devwils/baking-app/backend/internal/auth"
+	"github.com/devwils/baking-app/backend/internal/db"
 )
 
 func TestRegisterLoginLogout(t *testing.T) {
@@ -71,6 +73,7 @@ func TestRegisterValidation(t *testing.T) {
 	}{
 		{"duplicate email in another case", map[string]string{"email": "TAKEN@example.com", "password": testPassword, "name": "X"}, "email_taken"},
 		{"bad email", map[string]string{"email": "not-an-email", "password": testPassword, "name": "X"}, "invalid_request"},
+		{"reserved email ending", map[string]string{"email": "  Someone@Shop.TEST ", "password": testPassword, "name": "X"}, "invalid_request"},
 		{"short password", map[string]string{"email": "short@example.com", "password": "1234567", "name": "X"}, "invalid_request"},
 		{"missing name", map[string]string{"email": "noname@example.com", "password": testPassword, "name": "  "}, "invalid_request"},
 	}
@@ -82,6 +85,22 @@ func TestRegisterValidation(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The reserved-ending rule is for sign-up only: an account that already
+// has such an address (one seeded before the rule, say) still logs in.
+func TestLoginAcceptsExistingReservedEmail(t *testing.T) {
+	h := newHarness(t, harnessOpts{})
+	hash, err := auth.HashPassword(testPassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.store.CreateUser(context.Background(), db.CreateUserParams{
+		Email: "old-demo@shop.test", PasswordHash: hash, Name: "Old demo", Role: auth.RoleCustomer,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	expectStatus(t, h.newClient().do(http.MethodPost, "/api/v1/auth/login", map[string]string{"email": "old-demo@shop.test", "password": testPassword}), http.StatusOK)
 }
 
 func TestLoginFailures(t *testing.T) {

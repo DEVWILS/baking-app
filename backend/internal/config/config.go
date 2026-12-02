@@ -121,9 +121,9 @@ func FromLookup(lookup func(string) (string, bool)) (Config, error) {
 		PaystackBaseURL:       strings.TrimRight(get("PAYSTACK_BASE_URL", "https://api.paystack.co"), "/"),
 		PaystackIPs:           splitList(get("PAYSTACK_WEBHOOK_IPS", strings.Join(DefaultPaystackIPs, ","))),
 
-		DemoCustomerEmail:    get("DEMO_CUSTOMER_EMAIL", "customer@demo.crumbandhearth.test"),
+		DemoCustomerEmail:    get("DEMO_CUSTOMER_EMAIL", "customer@example.com"),
 		DemoCustomerPassword: get("DEMO_CUSTOMER_PASSWORD", "demo-customer-pass"),
-		DemoAdminEmail:       get("DEMO_ADMIN_EMAIL", "admin@demo.crumbandhearth.test"),
+		DemoAdminEmail:       get("DEMO_ADMIN_EMAIL", "admin@example.com"),
 		DemoAdminPassword:    get("DEMO_ADMIN_PASSWORD", "demo-admin-pass"),
 	}
 

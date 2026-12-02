@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"errors"
 	"strings"
 	"testing"
 )
@@ -42,6 +43,43 @@ func TestNormaliseEmail(t *testing.T) {
 	for _, in := range []string{"", "ada", "ada@", "Ada <ada@example.com>", "ada@localhost"} {
 		if _, err := normaliseEmail(in); err == nil {
 			t.Errorf("normaliseEmail(%q) should fail", in)
+		}
+	}
+}
+
+// Sign-up refuses addresses no payment provider will accept.
+func TestSignUpEmailRefusesReservedEndings(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string // "" means refused
+	}{
+		{"customer@demo.shop.test", ""},
+		{"ada@example", ""},
+		{"ada@site.example", ""},
+		{"ada@nowhere.invalid", ""},
+		{"ada@dev.localhost", ""},
+		{"ada@printer.local", ""},
+		{"ada@corp.internal", ""},
+		{"  Ada@Shop.TEST  ", ""},
+		{"ADA@CORP.INTERNAL", ""},
+		{"ada@shop.test.", ""},
+		{"ada@example.com", "ada@example.com"},
+		{"ada@gmail.com", "ada@gmail.com"},
+		{"  Ada@Example.COM ", "ada@example.com"},
+		{" ADA@GMAIL.COM", "ada@gmail.com"},
+		{"ada@test.com", "ada@test.com"},
+		{"ada@local.ng", "ada@local.ng"},
+	}
+	for _, tc := range cases {
+		got, err := signUpEmail(tc.in)
+		if tc.want == "" {
+			if !errors.Is(err, errInvalidEmail) {
+				t.Errorf("signUpEmail(%q) = %q, %v; want the invalid-email error", tc.in, got, err)
+			}
+			continue
+		}
+		if err != nil || got != tc.want {
+			t.Errorf("signUpEmail(%q) = %q, %v; want %q", tc.in, got, err, tc.want)
 		}
 	}
 }

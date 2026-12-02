@@ -62,7 +62,7 @@ type RegisterInput struct {
 
 // Register creates a customer account and starts a session for it.
 func (s *Service) Register(ctx context.Context, in RegisterInput) (db.User, string, error) {
-	email, err := normaliseEmail(in.Email)
+	email, err := signUpEmail(in.Email)
 	if err != nil {
 		return db.User{}, "", err
 	}
@@ -170,7 +170,30 @@ func normaliseEmail(raw string) (string, error) {
 	email := strings.ToLower(strings.TrimSpace(raw))
 	addr, err := mail.ParseAddress(email)
 	if err != nil || addr.Address != email || len(email) > 254 || !strings.Contains(email[strings.LastIndex(email, "@"):], ".") {
-		return "", httpx.Invalid("Please enter a valid email address.")
+		return "", errInvalidEmail
+	}
+	return email, nil
+}
+
+var errInvalidEmail = httpx.Invalid("Please enter a valid email address.")
+
+// reservedEndings are top-level names reserved for testing, examples,
+// local networks or private use, never public mail domains. Payment
+// providers refuse such addresses, so an account using one could never pay.
+var reservedEndings = map[string]bool{
+	"test": true, "example": true, "invalid": true, "localhost": true, "local": true, "internal": true,
+}
+
+// signUpEmail normalises an email for a new account and refuses one whose
+// last domain label is reserved. Only sign-up uses it: logging in and the
+// demo seed accept any address already in the database.
+func signUpEmail(raw string) (string, error) {
+	email, err := normaliseEmail(raw)
+	if err != nil {
+		return "", err
+	}
+	if reservedEndings[email[strings.LastIndex(email, ".")+1:]] {
+		return "", errInvalidEmail
 	}
 	return email, nil
 }
