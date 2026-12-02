@@ -107,8 +107,10 @@ export function useOrders() {
   })
 }
 
-/** One order. While it waits for payment it is polled, because only the
- * server-side webhook can mark it paid. */
+/** One order, polled while it waits for payment. It turns paid only when the
+ * API has confirmed the payment with Paystack's verify endpoint, prompted by
+ * a signed webhook or by the order being viewed (at most once every 10
+ * seconds per order). */
 export function useOrder(id: string) {
   return useQuery({
     queryKey: keys.order(id),

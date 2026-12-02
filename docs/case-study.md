@@ -27,4 +27,4 @@ Go's standard library router, plain SQL through sqlc, server-side sessions in an
 - The hard rules are covered by tests that run in CI against a real Postgres, plus a browser test from menu to paid order.
 - The live demo runs in Paystack test mode and says so on every page.
 
-Live demo: _add the Vercel link after the first deploy._
+The live demo is at <https://baking-app-five.vercel.app>. It runs in Paystack test mode, so no real money moves. To try it, use the "Fill in the demo customer" button on the log-in page, then check out and pay in Paystack's test checkout. The API runs on a free plan that sleeps when idle, so the first load after a quiet spell can take up to a minute.

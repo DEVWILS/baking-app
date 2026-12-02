@@ -1,6 +1,8 @@
 // Opens Paystack's checkout for a transaction the API already started.
 // Its callbacks are hints for the UI only: the order page keeps polling,
-// and the order turns paid only when the signed webhook says so.
+// and the order turns paid only when the API has confirmed the payment with
+// Paystack's verify endpoint, prompted by a signed webhook or by the order
+// being viewed (at most once every 10 seconds per order).
 
 export type PopupResult = 'completed' | 'cancelled'
 
